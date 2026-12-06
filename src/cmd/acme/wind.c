@@ -497,6 +497,7 @@ winsettag1(Window *w)
 	static Rune Lnoscroll[] = { ' ', 'N', 'o',
 		's', 'c', 'r', 'o', 'l', 'l', 0 };
 	static Rune Lscroll[]   = { ' ', 'S', 'c', 'r', 'o', 'l', 'l', 0 };
+	static Rune Lkill[]     = { ' ', 'K', 'i', 'l', 'l', 0 };
 
 	/* there are races that get us here with stuff in the tag cache, so we take extra care to sync it */
 	if(w->tag.ncache!=0 || w->tag.file->mod)
@@ -546,6 +547,8 @@ winsettag1(Window *w)
 			runemove(new+i, Lscroll, 7);
 			i += 7;
 		}
+		runemove(new+i, Lkill, 5);
+		i += 5;
 	}
 	{
 		static Rune Lrtl[] = { ' ', 'R', 't', 'l', 0 };

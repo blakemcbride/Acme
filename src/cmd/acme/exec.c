@@ -1303,12 +1303,12 @@ local(Text *et, Text *_0, Text *argt, int _1, int _2, Rune *arg, int narg)
 }
 
 void
-xkill(Text *_0, Text *_1, Text *argt, int _2, int _3, Rune *arg, int narg)
+xkill(Text *et, Text *_1, Text *argt, int _2, int _3, Rune *arg, int narg)
 {
 	Rune *a, *cmd, *r;
 	int na;
+	char intr;
 
-	USED(_0);
 	USED(_1);
 	USED(_2);
 	USED(_3);
@@ -1316,6 +1316,11 @@ xkill(Text *_0, Text *_1, Text *argt, int _2, int _3, Rune *arg, int narg)
 	getarg(argt, FALSE, FALSE, &r, &na);
 	if(r)
 		xkill(nil, nil, nil, 0, 0, r, na);
+	if(r == nil && narg == 0 && et != nil && et->w != nil && et->w->ptyfd >= 0){
+		intr = 0x03;	/* Ctrl-C (VINTR) */
+		write(et->w->ptyfd, &intr, 1);
+		return;
+	}
 	/* loop condition: *arg is not a blank */
 	for(;;){
 		a = findbl(arg, narg, &na);
