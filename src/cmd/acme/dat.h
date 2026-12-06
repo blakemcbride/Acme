@@ -279,6 +279,7 @@ struct Window
 	int		ptypid;		/* PID of shell process */
 	uint		ptyboundary;	/* body position where shell output ends / user input begins */
 	int		ptyscroll;	/* autoscroll on PTY output in Win windows */
+	int		rtl;		/* right-to-left base direction */
 };
 
 void	wininit(Window*, Window*, Rectangle);
@@ -560,6 +561,7 @@ extern int			erroutfd;
 extern int			messagesize;		/* negotiated in 9P version setup */
 extern int			globalautoindent;
 extern int			globalptyscroll;
+extern int			globalrtl;
 extern int			dodollarsigns;
 extern char*		mtpt;
 

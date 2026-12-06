@@ -44,6 +44,7 @@ char			*acmeshell;
 extern char		wdir[]; /* must use extern because no dimension given */
 int			globalautoindent;
 int			globalptyscroll = TRUE;
+int			globalrtl = FALSE;
 int			dodollarsigns;
 
 Channel	*cplumb;		/* chan(Plumbmsg*) */

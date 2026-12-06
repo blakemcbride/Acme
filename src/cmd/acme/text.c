@@ -42,10 +42,14 @@ textinit(Text *t, File *f, Rectangle r, Reffont *rf, Image *cols[NCOL])
 void
 textredraw(Text *t, Rectangle r, Font *f, Image *b, int odx)
 {
-	int maxt;
+	int maxt, wasrtl;
 	Rectangle rr;
 
+	wasrtl = t->fr.rtl;
+	if(t->what == Body && t->w != nil)
+		wasrtl = t->w->rtl;
 	frinit(&t->fr, r, f, b, t->fr.cols);
+	t->fr.rtl = wasrtl;
 	rr = t->fr.r;
 	rr.min.x -= Scrollwid+Scrollgap;	/* back fill to scroll bar */
 	if(!t->fr.noredraw)

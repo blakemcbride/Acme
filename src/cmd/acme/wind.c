@@ -84,12 +84,18 @@ wininit(Window *w, Window *clone, Rectangle r)
 	w->filemenu = TRUE;
 	w->maxlines = w->body.fr.maxlines;
 	w->autoindent = globalautoindent;
+	w->rtl = globalrtl;
+	w->body.fr.rtl = w->rtl;
 	if(clone){
 		w->dirty = clone->dirty;
 		w->autoindent = clone->autoindent;
+		w->rtl = clone->rtl;
+		w->body.fr.rtl = w->rtl;
 		textsetselect(&w->body, clone->body.q0, clone->body.q1);
 		winsettag(w);
 	}
+	if(w->rtl)
+		textredraw(&w->body, w->body.fr.r, w->body.fr.font, w->body.fr.b, -1);
 }
 
 /*
@@ -540,6 +546,12 @@ winsettag1(Window *w)
 			runemove(new+i, Lscroll, 7);
 			i += 7;
 		}
+	}
+	{
+		static Rune Lrtl[] = { ' ', 'R', 't', 'l', 0 };
+		static Rune Lltr[] = { ' ', 'L', 't', 'r', 0 };
+		runemove(new+i, w->rtl ? Lltr : Lrtl, 4);
+		i += 4;
 	}
 	runemove(new+i, Lpipe, 2);
 	i += 2;

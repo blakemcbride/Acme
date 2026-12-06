@@ -207,12 +207,15 @@ threadmain(int argc, char *argv[])
 	case 'S':
 		globalptyscroll = FALSE;
 		break;
+	case 'R':
+		globalrtl = TRUE;
+		break;
 	default:
 	Usage:
 #if defined(_WIN32) && !defined(__CYGWIN__)
 		winattachconsole();
 #endif
-		fprint(2, "usage: acme [-abrDS] [-c ncol] [-f font] [-F font] [-l loadfile] [-m mtpt] [-W winsize] [--fonts] [file ...]\n");
+		fprint(2, "usage: acme [-abrDRS] [-c ncol] [-f font] [-F font] [-l loadfile] [-m mtpt] [-W winsize] [--fonts] [file ...]\n");
 		fprint(2, "run 'acme --help' for details\n");
 		threadexitsall("usage");
 	}ARGEND

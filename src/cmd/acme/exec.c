@@ -57,6 +57,7 @@ void	newcol(Text*, Text*, Text*, int, int, Rune*, int);
 void	paste(Text*, Text*, Text*, int, int, Rune*, int);
 void	put(Text*, Text*, Text*, int, int, Rune*, int);
 void	putall(Text*, Text*, Text*, int, int, Rune*, int);
+void	rtl(Text*, Text*, Text*, int, int, Rune*, int);
 void	sendx(Text*, Text*, Text*, int, int, Rune*, int);
 void	sort(Text*, Text*, Text*, int, int, Rune*, int);
 void	tab(Text*, Text*, Text*, int, int, Rune*, int);
@@ -91,12 +92,14 @@ static Rune LKill[] = { 'K', 'i', 'l', 'l', 0 };
 static Rune LLoad[] = { 'L', 'o', 'a', 'd', 0 };
 static Rune LLocal[] = { 'L', 'o', 'c', 'a', 'l', 0 };
 static Rune LLook[] = { 'L', 'o', 'o', 'k', 0 };
+static Rune LLtr[] = { 'L', 't', 'r', 0 };
 static Rune LNew[] = { 'N', 'e', 'w', 0 };
 static Rune LNewcol[] = { 'N', 'e', 'w', 'c', 'o', 'l', 0 };
 static Rune LPaste[] = { 'P', 'a', 's', 't', 'e', 0 };
 static Rune LPut[] = { 'P', 'u', 't', 0 };
 static Rune LPutall[] = { 'P', 'u', 't', 'a', 'l', 'l', 0 };
 static Rune LRedo[] = { 'R', 'e', 'd', 'o', 0 };
+static Rune LRtl[] = { 'R', 't', 'l', 0 };
 static Rune LSend[] = { 'S', 'e', 'n', 'd', 0 };
 static Rune LSnarf[] = { 'S', 'n', 'a', 'r', 'f', 0 };
 static Rune LSort[] = { 'S', 'o', 'r', 't', 0 };
@@ -125,12 +128,14 @@ Exectab exectab[] = {
 	{ LLoad,		dump,	FALSE,	FALSE,	XXX		},
 	{ LLocal,		local,	FALSE,	XXX,		XXX		},
 	{ LLook,		look,		FALSE,	XXX,		XXX		},
+	{ LLtr,		rtl,		FALSE,	0,		XXX		},
 	{ LNew,		new,		FALSE,	XXX,		XXX		},
 	{ LNewcol,	newcol,	FALSE,	XXX,		XXX		},
 	{ LPaste,		paste,	TRUE,	TRUE,	XXX		},
 	{ LPut,		put,		FALSE,	XXX,		XXX		},
 	{ LPutall,		putall,	FALSE,	XXX,		XXX		},
 	{ LRedo,		undo,	FALSE,	FALSE,	XXX		},
+	{ LRtl,		rtl,	FALSE,	-1,	XXX		},
 	{ LSend,		sendx,	TRUE,	XXX,		XXX		},
 	{ LSnarf,		cut,		FALSE,	TRUE,	FALSE	},
 	{ LSort,		sort,		FALSE,	XXX,		XXX		},
@@ -1480,6 +1485,92 @@ fixindent(Window *w, void *arg)
 {
 	USED(arg);
 	w->autoindent = globalautoindent;
+}
+
+static void
+applywinrtl(Window *w, int val)
+{
+	if(w == nil || w->rtl == val)
+		return;
+	w->rtl = val;
+	w->body.fr.rtl = val;
+	frclear(&w->body.fr, 0);
+	textredraw(&w->body, w->body.fr.r, w->body.fr.font, w->body.fr.b, -1);
+	winsettag(w);
+}
+
+static void
+fixrtl(Window *w, void *arg)
+{
+	USED(arg);
+	applywinrtl(w, globalrtl);
+}
+
+static int
+rtlval(Rune *s, int n, int *global)
+{
+	if(n < 2)
+		return IError;
+	if(n == 2 && runestrncmp(s, LON, 2) == 0){
+		*global = TRUE;
+		return TRUE;
+	}
+	if(n == 3 && runestrncmp(s, LOFF, 3) == 0){
+		*global = TRUE;
+		return FALSE;
+	}
+	if(n == 2 && runestrncmp(s, Lon, 2) == 0)
+		return TRUE;
+	if(n == 3 && (s[0]=='o'||s[0]=='O') && (s[1]=='f'||s[1]=='F') && (s[2]=='f'||s[2]=='F'))
+		return FALSE;
+	return IError;
+}
+
+void
+rtl(Text *et, Text *_0, Text *argt, int flag1, int _2, Rune *arg, int narg)
+{
+	Rune *a, *r;
+	Window *w;
+	int na, len, val, global;
+
+	USED(_0);
+	USED(_2);
+
+	w = nil;
+	if(et != nil && et->w != nil)
+		w = et->w;
+
+	val = IError;
+	global = FALSE;
+	getarg(argt, FALSE, TRUE, &r, &len);
+	if(r != nil && len > 0)
+		val = rtlval(r, len, &global);
+	else{
+		a = findbl(arg, narg, &na);
+		if(a != arg)
+			val = rtlval(arg, narg - na, &global);
+	}
+	if(r != nil)
+		free(r);
+
+	if(val == IError){
+		if(flag1 >= 0)
+			val = flag1;
+		else if(w != nil)
+			val = !w->rtl;
+		else
+			val = !globalrtl;
+	}
+
+	if(global || w == nil){
+		globalrtl = val;
+		warning(nil, "Rtl %s\n", globalrtl ? "ON" : "OFF");
+		if(global)
+			allwindows(fixrtl, nil);
+		return;
+	}
+
+	applywinrtl(w, val);
 }
 
 void
