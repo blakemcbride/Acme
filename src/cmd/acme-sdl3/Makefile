@@ -161,9 +161,20 @@ FONTSRV_OBJ = fontsrv-x11.o pjw.o
 
 OBJS = $(LOCAL_OBJ) $(ACME_OBJ) $(DEVDRAW_OBJ) $(FONTSRV_OBJ)
 
+# Plan 9 archives from $(PLAN9)/lib, built by the top-level Makefile
+# before this directory and linked below via -l<name>.  They are
+# prerequisites of the link so that rebuilding a library relinks the
+# binary; the object files above do not cover archive contents, and
+# without this a library-only change silently leaves bin/acme stale.
+# Keep in sync with the -l list in LDFLAGS (and the root LIBS list).
+LIBARCHS = $(addprefix $(PLAN9)/lib/,lib9.a libbio.a libregexp9.a \
+	libthread.a libmux.a lib9pclient.a libauth.a libauthsrv.a \
+	libip.a libndb.a libsec.a libmp.a libcomplete.a libplumb.a \
+	libdraw.a libmemdraw.a libmemlayer.a libframe.a)
+
 all: $(TARGET)
 
-$(TARGET): $(OBJS)
+$(TARGET): $(OBJS) $(LIBARCHS)
 	@mkdir -p $(dir $@)
 	$(CC) -o $@ $(OBJS) $(LDFLAGS)
 
