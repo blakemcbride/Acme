@@ -790,7 +790,11 @@ mousethread(void *v)
 					if(textselect2(t, &q0, &q1, &argt))
 						execute(t, q0, q1, FALSE, argt);
 				}else if(m.buttons & (4|(4<<Shift))){
-					if(textselect3(t, &q0, &q1))
+					if((m.buttons & ~(4|(4<<Shift))) != 0){
+						while(mousectl->m.buttons && nbrecv(mousectl->c, &mousectl->m) > 0)
+							;
+						mousectl->m.buttons = 0;
+					}else if(textselect3(t, &q0, &q1))
 						look3(t, q0, q1, FALSE, (m.buttons&(4<<Shift))!=0);
 				}
 				if(w)

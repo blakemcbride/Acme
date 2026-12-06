@@ -1436,8 +1436,13 @@ textselect23(Text *t, uint *q0, uint *q1, Image *high, int mask)
 		*q1 = p1+t->org;
 	}
 
-	while(mousectl->m.buttons)
-		readmouse(mousectl);
+	/* Drain queued mouse events non-blockingly; never deadlock on a dropped UP */
+	while(mousectl->m.buttons){
+		if(nbrecv(mousectl->c, &mousectl->m) <= 0){
+			mousectl->m.buttons = 0;
+			break;
+		}
+	}
 	return buts;
 }
 
