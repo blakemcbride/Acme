@@ -536,7 +536,9 @@ sdlloop(void)
 			break;
 
 		case SDL_EVENT_WINDOW_EXPOSED:
+			qlock(&drawlk);
 			_sdlflush(w, w->screenr);
+			qunlock(&drawlk);
 			break;
 
 		case SDL_EVENT_WINDOW_RESIZED: {
@@ -839,7 +841,22 @@ sdlloop(void)
 
 				if(fc != nil) {
 					fw = (Sdlwin*)fc->view;
+					/*
+					 * _sdlflush reads the screen memimage,
+					 * which drawlk protects: the RPC thread
+					 * may be mid-way through a batch of draw
+					 * ops into it.  Serialize the upload
+					 * against op execution, like the macOS
+					 * backend does for its display refresh;
+					 * otherwise the present can capture a
+					 * frame between a window's background
+					 * clear and its text redraw, and the
+					 * line being edited blinks out while
+					 * typing.
+					 */
+					qlock(&drawlk);
 					_sdlflush(fw, fr);
+					qunlock(&drawlk);
 				}
 			} else if(ev.type == resizeevent) {
 				qlock(&resizelk);
@@ -980,7 +997,8 @@ install_gfx_mainloop_hook(void)
 }
 
 /*
- * Internal flush — must be called with sdllk held.
+ * Internal flush — must be called with sdllk held, and with drawlk
+ * held: it reads the screen memimage, which drawlk protects.
  */
 static void
 _sdlflush(Sdlwin *w, Rectangle r)
@@ -1298,8 +1316,10 @@ rpc_shutdown(void)
 }
 
 /*
- * No draw lock needed — all drawing is in software memdraw,
- * same as the macOS backend.
+ * No draw lock needed for the RPC thread's drawing — all drawing is
+ * in software memdraw.  The reverse direction matters: reads of the
+ * memimage for display (_sdlflush) take drawlk, as the macOS backend
+ * does in its display refresh.
  */
 void
 rpc_gfxdrawlock(void)
