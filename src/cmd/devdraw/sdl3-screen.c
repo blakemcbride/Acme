@@ -73,8 +73,31 @@ struct Sdlwin
 static Sdlwin *windows;
 static QLock sdllk;
 static int kbuttons;
-static int kstate;	/* modifier state: bit 0=shift, 1=ctrl, 2=alt */
+/*
+ * Modifier state we track ourselves from KEY_DOWN/KEY_UP events:
+ * bit 0=shift, 1=ctrl, 2=alt.  Must not consult SDL_GetModState() or
+ * ev.key.mod for mouse mapping: on Alt-Tab the key-up is delivered
+ * to whichever window took the focus, never to us, so SDL's state
+ * stays stale and the next click here would look like Alt-click
+ * (button 3).  Cleared on focus loss, like the X11 backend's kstate.
+ */
+enum { KShift = 1, KCtrl = 2, KAlt = 4 };
+static int kstate;
 static int altdown;
+
+static SDL_Keymod
+kstatetomod(void)
+{
+	SDL_Keymod mod = 0;
+
+	if(kstate & KShift)
+		mod |= SDL_KMOD_SHIFT;
+	if(kstate & KCtrl)
+		mod |= SDL_KMOD_CTRL;
+	if(kstate & KAlt)
+		mod |= SDL_KMOD_ALT;
+	return mod;
+}
 static Uint32 flushevent;	/* custom SDL event type for cross-thread flush */
 static Uint32 resizeevent;	/* custom SDL event for cross-thread resize */
 static Uint32 attachevent;	/* custom SDL event for cross-thread attach */
@@ -556,10 +579,9 @@ sdlloop(void)
 			}
 			/* Ctrl-click = button 2, Alt-click = button 3 */
 			if(b == 1) {
-				SDL_Keymod mod = SDL_GetModState();
-				if(mod & SDL_KMOD_CTRL)
+				if(kstate & KCtrl)
 					b = 2;
-				else if(mod & SDL_KMOD_ALT)
+				else if(kstate & KAlt)
 					b = 4;
 			}
 			altdown = 0;
@@ -569,7 +591,7 @@ sdlloop(void)
 			mousey = (int)ev.button.y;
 			mousems = (uint)(ev.button.timestamp / 1000000);
 			shift = 0;
-			if(SDL_GetModState() & SDL_KMOD_SHIFT)
+			if(kstate & KShift)
 				shift = 5;
 			gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
 			break;
@@ -593,7 +615,7 @@ sdlloop(void)
 			mousey = (int)ev.button.y;
 			mousems = (uint)(ev.button.timestamp / 1000000);
 			shift = 0;
-			if(SDL_GetModState() & SDL_KMOD_SHIFT)
+			if(kstate & KShift)
 				shift = 5;
 			gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
 			break;
@@ -604,7 +626,7 @@ sdlloop(void)
 			mousey = (int)ev.motion.y;
 			mousems = (uint)(ev.motion.timestamp / 1000000);
 			shift = 0;
-			if(SDL_GetModState() & SDL_KMOD_SHIFT)
+			if(kstate & KShift)
 				shift = 5;
 			gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
 			break;
@@ -614,7 +636,7 @@ sdlloop(void)
 			if(ev.wheel.y != 0) {
 				int b = ev.wheel.y > 0 ? 8 : 16;
 				shift = 0;
-				if(SDL_GetModState() & SDL_KMOD_SHIFT)
+				if(kstate & KShift)
 					shift = 5;
 				gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons|b)<<shift, mousems);
 				gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
@@ -622,18 +644,30 @@ sdlloop(void)
 			break;
 
 		case SDL_EVENT_KEY_DOWN: {
-			SDL_Keymod mod = ev.key.mod;
+			SDL_Keymod mod;
 
-			/* Handle Alt tap for Kalt */
+			/* Track modifiers ourselves; see the comment on kstate. */
 			switch(ev.key.key) {
 			case SDLK_LALT:
 			case SDLK_RALT:
+				kstate |= KAlt;
 				altdown = 1;
+				break;
+			case SDLK_LCTRL:
+			case SDLK_RCTRL:
+				kstate |= KCtrl;
+				altdown = 0;
+				break;
+			case SDLK_LSHIFT:
+			case SDLK_RSHIFT:
+				kstate |= KShift;
+				altdown = 0;
 				break;
 			default:
 				altdown = 0;
 				break;
 			}
+			mod = kstatetomod();
 
 			/* F11 = fullscreen toggle */
 			if(ev.key.key == SDLK_F11) {
@@ -694,13 +728,28 @@ sdlloop(void)
 		}
 
 		case SDL_EVENT_KEY_UP: {
-			SDL_Keymod mod = ev.key.mod;
+			SDL_Keymod mod;
 
-			/* Alt release = Kalt if no other key was pressed */
-			if((ev.key.key == SDLK_LALT || ev.key.key == SDLK_RALT) && altdown) {
-				altdown = 0;
-				gfx_keystroke(w->client, Kalt);
+			switch(ev.key.key) {
+			case SDLK_LALT:
+			case SDLK_RALT:
+				kstate &= ~KAlt;
+				/* Alt release = Kalt if no other key was pressed */
+				if(altdown) {
+					altdown = 0;
+					gfx_keystroke(w->client, Kalt);
+				}
+				break;
+			case SDLK_LCTRL:
+			case SDLK_RCTRL:
+				kstate &= ~KCtrl;
+				break;
+			case SDLK_LSHIFT:
+			case SDLK_RSHIFT:
+				kstate &= ~KShift;
+				break;
 			}
+			mod = kstatetomod();
 
 			/* Update modifier-based mouse buttons (skip for navigation keys) */
 			if(ev.key.key != SDLK_UP && ev.key.key != SDLK_DOWN
@@ -738,7 +787,7 @@ sdlloop(void)
 			Rune r;
 
 			/* Skip if ctrl is held — our key handler deals with that */
-			if(SDL_GetModState() & SDL_KMOD_CTRL)
+			if(kstate & KCtrl)
 				break;
 
 			altdown = 0;
@@ -753,12 +802,24 @@ sdlloop(void)
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			/*
 			 * Clear modifier state on focus loss so we don't
-			 * get stuck keys (e.g. Alt-Tab).
+			 * get stuck keys (e.g. Alt-Tab).  Key-ups for keys
+			 * held when the focus left are delivered elsewhere.
 			 */
 			kstate = 0;
 			kbuttons = 0;
 			altdown = 0;
 			gfx_abortcompose(w->client);
+			/*
+			 * A button held when the focus left may never see
+			 * its release; drop it so acme does not think a
+			 * drag is still in progress and the next click is
+			 * not discarded as a duplicate press.
+			 */
+			if(buttons){
+				memset(sdlbutmap, 0, sizeof sdlbutmap);
+				buttons = 0;
+				gfx_mousetrack(w->client, mousex, mousey, 0, mousems);
+			}
 			break;
 
 		default:
