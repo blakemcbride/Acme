@@ -230,13 +230,187 @@ struct Fontarg
 	int	range;		/* subfont range index */
 };
 
+static int g_fbs[512];
+static int g_nfbs = -1;
+
+static int
+hasrange(XFont *f, int r)
+{
+	int i;
+
+	for(i = 0; i < f->nfile; i++)
+		if(f->file[i] == r)
+			return 1;
+	return 0;
+}
+
+static int
+findxfont_fuzzy(const char *fcname)
+{
+	int i, j, k;
+	char clean[256];
+
+	i = findxfont((char*)fcname);
+	if(i >= 0)
+		return i;
+
+	j = 0;
+	for(k = 0; fcname[k] && j < (int)sizeof(clean)-1; k++){
+		if(fcname[k] != ' ' && fcname[k] != '-')
+			clean[j++] = fcname[k];
+	}
+	clean[j] = '\0';
+
+	i = findxfont(clean);
+	if(i >= 0)
+		return i;
+
+	for(i = 0; i < nxfont; i++){
+		if(cistrstr(xfont[i].name, clean) != nil)
+			return i;
+	}
+	return -1;
+}
+
+static int
+matchchar_idx(uint rune)
+{
+	FcPattern *pat, *match;
+	FcCharSet *cs;
+	FcResult res;
+	FcChar8 *ps, *fam;
+	int i;
+
+	i = -1;
+	pat = FcPatternCreate();
+	if(pat == nil)
+		return -1;
+	cs = FcCharSetCreate();
+	if(cs == nil){
+		FcPatternDestroy(pat);
+		return -1;
+	}
+	FcCharSetAddChar(cs, (FcChar32)rune);
+	FcPatternAddCharSet(pat, FC_CHARSET, cs);
+	FcPatternAddBool(pat, FC_SCALABLE, FcTrue);
+	FcConfigSubstitute(0, pat, FcMatchPattern);
+	FcDefaultSubstitute(pat);
+	match = FcFontMatch(0, pat, &res);
+	FcCharSetDestroy(cs);
+	FcPatternDestroy(pat);
+	if(match != nil){
+		if(FcPatternGetString(match, FC_POSTSCRIPT_NAME, 0, &ps) == FcResultMatch)
+			i = findxfont_fuzzy((char*)ps);
+		if(i < 0 && FcPatternGetString(match, FC_FAMILY, 0, &fam) == FcResultMatch)
+			i = findxfont_fuzzy((char*)fam);
+		FcPatternDestroy(match);
+	}
+	return i;
+}
+
+static void
+addfb(int idx)
+{
+	int i;
+	char *n;
+
+	if(idx < 0 || idx >= nxfont || g_nfbs >= (int)nelem(g_fbs))
+		return;
+	n = xfont[idx].name;
+	if(strchr(n, ' ') != nil || strchr(n, '\t') != nil || strchr(n, '/') != nil)
+		return;
+	if(cistrstr(n, "ColorEmoji") != nil)
+		return;
+	for(i = 0; i < g_nfbs; i++)
+		if(g_fbs[i] == idx)
+			return;
+	g_fbs[g_nfbs++] = idx;
+}
+
+static int
+isfbname(char *name)
+{
+	return cistrstr(name, "DejaVuSans") != nil ||
+		cistrstr(name, "NotoSans") != nil ||
+		cistrstr(name, "Gentium") != nil ||
+		cistrstr(name, "Doulos") != nil ||
+		cistrstr(name, "Charis") != nil ||
+		cistrstr(name, "LiberationSans") != nil ||
+		cistrstr(name, "FreeSans") != nil ||
+		cistrstr(name, "CJK") != nil ||
+		cistrstr(name, "SourceHan") != nil ||
+		cistrstr(name, "Symbol") != nil ||
+		cistrstr(name, "Unifont") != nil ||
+		cistrstr(name, "WenQuanYi") != nil ||
+		cistrstr(name, "WQY") != nil ||
+		cistrstr(name, "IPAG") != nil ||
+		cistrstr(name, "DroidSansFallback") != nil ||
+		cistrstr(name, "UMing") != nil ||
+		cistrstr(name, "UKai") != nil;
+}
+
+static int
+isstyled(char *name)
+{
+	return cistrstr(name, "Bold") != nil ||
+		cistrstr(name, "Italic") != nil ||
+		cistrstr(name, "Oblique") != nil ||
+		cistrstr(name, "Light") != nil ||
+		cistrstr(name, "Thin") != nil ||
+		cistrstr(name, "Black") != nil;
+}
+
+static void
+initfallbacks(void)
+{
+	int i, j;
+	static const uint probes[] = {
+		0x00C0, 0x0255, 0x0288, 0x0361, 0x0391, 0x0410, 0x05D0, 0x0627,
+		0x0905, 0x0E01, 0x2014, 0x2190, 0x2200, 0x25A0, 0x2605, 0x2713,
+		0x3042, 0x4E2D, 0xAC00, 0x1F600
+	};
+
+	qlock(&fontsrv_lk);
+	if(g_nfbs < 0){
+		g_nfbs = 0;
+		for(i = 0; i < (int)(sizeof(probes)/sizeof(probes[0])); i++)
+			addfb(matchchar_idx(probes[i]));
+		for(j = 0; j < nxfont; j++)
+			if(!isstyled(xfont[j].name) && (
+			   strcmp(xfont[j].name, "NotoSans-Regular") == 0 ||
+			   strcmp(xfont[j].name, "NotoSerif-Regular") == 0 ||
+			   cistrstr(xfont[j].name, "DejaVuSans") != nil ||
+			   cistrstr(xfont[j].name, "Gentium") != nil ||
+			   cistrstr(xfont[j].name, "Doulos") != nil ||
+			   cistrstr(xfont[j].name, "Charis") != nil ||
+			   cistrstr(xfont[j].name, "LiberationSans") != nil ||
+			   cistrstr(xfont[j].name, "FreeSans") != nil))
+				addfb(j);
+		for(j = 0; j < nxfont; j++)
+			if(isfbname(xfont[j].name) && !isstyled(xfont[j].name))
+				addfb(j);
+		for(j = 0; j < nxfont; j++)
+			if(isfbname(xfont[j].name))
+				addfb(j);
+	}
+	qunlock(&fontsrv_lk);
+}
+
 static void
 writefontfile(Fontarg *a)
 {
-	XFont *f;
-	int height, ascent, i;
+	XFont *f, *fb;
+	int height, ascent, i, j, r, maxr, added;
+	uchar *covered;
 	Fmt fmt;
-	char *s;
+	char *s, *dbg;
+	int debug;
+
+	dbg = getenv("ACME_FONT_DEBUG");
+	debug = (dbg != nil && dbg[0] != '\0');
+	free(dbg);
+
+	initfallbacks();
 
 	f = &xfont[a->fontidx];
 	qlock(&fontsrv_lk);
@@ -257,16 +431,230 @@ writefontfile(Fontarg *a)
 	if(f->loadheight != nil)
 		f->loadheight(f, a->size, &height, &ascent);
 
+	maxr = (0x110000 / SubfontSize) + 1;
+	covered = malloc(maxr);
+	if(covered != nil)
+		memset(covered, 0, maxr);
+
 	fmtstrinit(&fmt);
 	fmtprint(&fmt, "%11d %11d\n", height, ascent);
-	for(i=0; i<f->nfile; i++)
+	for(i = 0; i < f->nfile; i++){
+		r = f->file[i];
+		if(covered != nil && r >= 0 && r < maxr)
+			covered[r] = 1;
 		fmtprint(&fmt, "0x%06x 0x%06x x%06x.bit\n",
-			f->file[i]*SubfontSize,
-			((f->file[i]+1)*SubfontSize) - 1,
-			f->file[i]*SubfontSize);
+			r*SubfontSize,
+			((r+1)*SubfontSize) - 1,
+			r*SubfontSize);
+	}
+
+	if(covered != nil){
+		for(j = 0; j < g_nfbs; j++){
+			if(g_fbs[j] == a->fontidx)
+				continue;
+			fb = &xfont[g_fbs[j]];
+			qlock(&fontsrv_lk);
+			load(fb);
+			qunlock(&fontsrv_lk);
+			added = 0;
+			for(i = 0; i < fb->nfile; i++){
+				r = fb->file[i];
+				if(r < 0 || r >= maxr || covered[r])
+					continue;
+				covered[r] = 1;
+				added++;
+				fmtprint(&fmt, "0x%06x 0x%06x %s/%d%s/x%06x.bit\n",
+					r*SubfontSize,
+					((r+1)*SubfontSize) - 1,
+					fb->name, a->size, a->antialias ? "a" : "",
+					r*SubfontSize);
+			}
+			if(debug && added > 0)
+				fprint(2, "fontpipe: fallback %s added %d subfont ranges\n", fb->name, added);
+		}
+		free(covered);
+	}
+
 	s = fmtstrflush(&fmt);
 	write(a->fd, s, strlen(s));
 	free(s);
+}
+
+static int
+glyphmissing(Memsubfont *sf, int i)
+{
+	Fontchar *fc;
+
+	fc = &sf->info[i];
+	return fc->width == 0 && sf->info[i+1].x == fc->x;
+}
+
+static int
+runefillable(uint r)
+{
+	if(r < 0x20)
+		return 0;
+	if(r >= 0x7F && r <= 0x9F)
+		return 0;
+	if(r >= 0xD800 && r <= 0xDFFF)
+		return 0;
+	return 1;
+}
+
+static void
+mergefallbacks(Fontarg *a, Memsubfont *sf, int debug)
+{
+	Memsubfont **src, *loaded[16], *fb_sf, *s;
+	Memimage *out;
+	Fontchar *outinfo, *fc;
+	XFont *fb;
+	int i, j, lo, hi, nmissing, nloaded, used, filled;
+	int totalw, height, curx, gw, dy, sr_y0, sr_y1, dt, db, bsize;
+
+	lo = a->range * SubfontSize;
+	hi = ((a->range + 1) * SubfontSize) - 1;
+
+	nmissing = 0;
+	for(i = 0; i < sf->n; i++){
+		if(runefillable(lo + i) && glyphmissing(sf, i))
+			nmissing++;
+	}
+	if(nmissing == 0)
+		return;
+
+	initfallbacks();
+
+	src = malloc(sf->n * sizeof(Memsubfont*));
+	if(src == nil)
+		return;
+	for(i = 0; i < sf->n; i++)
+		src[i] = sf;
+
+	nloaded = 0;
+	filled = 0;
+	for(j = 0; j < g_nfbs && nmissing > 0 && nloaded < (int)nelem(loaded); j++){
+		if(g_fbs[j] == a->fontidx)
+			continue;
+		fb = &xfont[g_fbs[j]];
+		qlock(&fontsrv_lk);
+		load(fb);
+		if(!hasrange(fb, a->range)){
+			qunlock(&fontsrv_lk);
+			continue;
+		}
+		fb_sf = mksubfont(fb, fb->name, lo, hi, a->size, a->antialias);
+		qunlock(&fontsrv_lk);
+
+		if(fb_sf == nil)
+			continue;
+		if(fb_sf->n != sf->n || fb_sf->bits->chan != sf->bits->chan){
+			freememimage(fb_sf->bits);
+			free(fb_sf->info);
+			free(fb_sf);
+			continue;
+		}
+
+		used = 0;
+		for(i = 0; i < sf->n; i++){
+			if(src[i] == sf && runefillable(lo + i) && glyphmissing(sf, i) && !glyphmissing(fb_sf, i)){
+				src[i] = fb_sf;
+				used = 1;
+				filled++;
+				nmissing--;
+			}
+		}
+		if(used)
+			loaded[nloaded++] = fb_sf;
+		else{
+			freememimage(fb_sf->bits);
+			free(fb_sf->info);
+			free(fb_sf);
+		}
+	}
+
+	if(nloaded > 0){
+		totalw = 0;
+		for(i = 0; i < sf->n; i++)
+			totalw += src[i]->info[i+1].x - src[i]->info[i].x;
+		if(totalw < 1)
+			totalw = 1;
+		if(a->antialias)
+			totalw += -totalw & 3;
+		else
+			totalw += -totalw & 31;
+		height = sf->height;
+
+		out = allocmemimage(Rect(0, 0, totalw, height), sf->bits->chan);
+		outinfo = malloc((sf->n + 1) * sizeof(Fontchar));
+		if(out != nil && outinfo != nil){
+			bsize = bytesperline(out->r, chantodepth(out->chan)) * Dy(out->r);
+			memset(byteaddr(out, out->r.min), 0, bsize);
+
+			curx = 0;
+			for(i = 0; i < sf->n; i++){
+				s = src[i];
+				fc = &s->info[i];
+				gw = s->info[i+1].x - fc->x;
+				outinfo[i].x = curx;
+				outinfo[i].left = fc->left;
+				outinfo[i].width = fc->width;
+				if(gw > 0 && fc->bottom > fc->top){
+					dy = (s == sf) ? 0 : (sf->ascent - s->ascent);
+					sr_y0 = fc->top;
+					sr_y1 = fc->bottom;
+					dt = sr_y0 + dy;
+					db = sr_y1 + dy;
+					if(dt < 0){
+						sr_y0 += -dt;
+						dt = 0;
+					}
+					if(db > height){
+						sr_y1 -= (db - height);
+						db = height;
+					}
+					if(db > dt && sr_y1 > sr_y0){
+						memimagedraw(out, Rect(curx, dt, curx + gw, db),
+							s->bits, Pt(s->bits->r.min.x + fc->x, s->bits->r.min.y + sr_y0),
+							nil, ZP, S);
+						outinfo[i].top = dt;
+						outinfo[i].bottom = db;
+					}else{
+						outinfo[i].top = 0;
+						outinfo[i].bottom = 0;
+					}
+				}else{
+					outinfo[i].top = 0;
+					outinfo[i].bottom = 0;
+				}
+				curx += gw;
+			}
+			outinfo[sf->n].x = curx;
+			outinfo[sf->n].top = 0;
+			outinfo[sf->n].bottom = 0;
+			outinfo[sf->n].left = 0;
+			outinfo[sf->n].width = 0;
+
+			freememimage(sf->bits);
+			free(sf->info);
+			sf->bits = out;
+			sf->info = outinfo;
+
+			if(debug)
+				fprint(2, "fontpipe: range 0x%06x filled %d missing glyphs from %d fallback font(s)\n",
+					lo, filled, nloaded);
+		}else{
+			if(out != nil)
+				freememimage(out);
+			free(outinfo);
+		}
+	}
+
+	for(i = 0; i < nloaded; i++){
+		freememimage(loaded[i]->bits);
+		free(loaded[i]->info);
+		free(loaded[i]);
+	}
+	free(src);
 }
 
 static void
@@ -275,9 +663,13 @@ writesubfontfile(Fontarg *a)
 	XFont *f;
 	Memsubfont *sf;
 	Memimage *m;
-	int size;
+	int size, debug;
 	uchar *info;
-	char hdr[5*12+1], shdr[3*12+1];
+	char hdr[5*12+1], shdr[3*12+1], *dbg;
+
+	dbg = getenv("ACME_FONT_DEBUG");
+	debug = (dbg != nil && dbg[0] != '\0');
+	free(dbg);
 
 	f = &xfont[a->fontidx];
 	qlock(&fontsrv_lk);
@@ -288,6 +680,8 @@ writesubfontfile(Fontarg *a)
 
 	if(sf == nil)
 		return;
+
+	mergefallbacks(a, sf, debug);
 
 	m = sf->bits;
 
@@ -422,10 +816,30 @@ _fontpipe(char *name)
 {
 	int p[2];
 	Fontarg *a;
+	char *orig, *dbg;
+	int debug;
+
+	orig = name;
+	dbg = getenv("ACME_FONT_DEBUG");
+	debug = (dbg != nil && dbg[0] != '\0');
+	free(dbg);
 
 	/* strip /mnt/font/ prefix if present (backward compat) */
 	if(strncmp(name, "/mnt/font/", 10) == 0)
 		name += 10;
+
+	/* If libdraw prepended PrimaryFont/Size/ to FallbackFont/Size/xXXXXXX.bit, strip PrimaryFont/Size/ */
+	{
+		char *s1 = strchr(name, '/');
+		char *s2 = s1 ? strchr(s1 + 1, '/') : nil;
+		char *s3 = s2 ? strchr(s2 + 1, '/') : nil;
+		char *s4 = s3 ? strchr(s3 + 1, '/') : nil;
+		if(s4 != nil)
+			name = s2 + 1;
+	}
+
+	if(debug)
+		fprint(2, "fontpipe: open '%s' -> '%s'\n", orig, name);
 
 	if(!fontsrv_ready)
 		fontsrv_init();
@@ -435,6 +849,8 @@ _fontpipe(char *name)
 		return -1;
 
 	if(parsefontpath(name, a) < 0){
+		if(debug)
+			fprint(2, "fontpipe: parsefontpath failed for '%s': %r\n", name);
 		free(a);
 		return -1;
 	}
