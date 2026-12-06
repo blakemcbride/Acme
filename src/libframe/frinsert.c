@@ -24,6 +24,7 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 	frame.b = f->b;
 	frame.font = f->font;
 	frame.maxtab = f->maxtab;
+	frame.rtl = f->rtl;
 	frame.nbox = 0;
 	frame.nchars = 0;
 	memmove(frame.cols, f->cols, sizeof frame.cols);
@@ -184,7 +185,7 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 		f->nlines += (q1-q0)/f->font->height;
 		if(f->nlines > f->maxlines)
 			chopframe(f, ppt1, p0, nn0);
-		if(pt1.y < y){
+		if(!f->rtl && pt1.y < y){
 			r = f->r;
 			r.min.y = q1;
 			r.max.y = y;
@@ -196,79 +197,81 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 			draw(f->b, r, f->b, nil, pt0);
 		}
 	}
-	/*
-	 * Move the old stuff down to make room.  The loop will move the stuff
-	 * between the insertion and the point where the x's lined up.
-	 * The draw()s above moved everything down after the point they lined up.
-	 */
-	for((y=pt1.y==f->r.max.y?pt1.y:0),b = &f->box[n0-1]; --npts>=0; --b){
-		pt = pts[npts].pt1;
-		if(b->nrune > 0){
-			r.min = pt;
-			r.max = r.min;
-			r.max.x += b->wid;
-			r.max.y += f->font->height;
-			draw(f->b, r, f->b, nil, pts[npts].pt0);
-			/* clear bit hanging off right */
-			if(npts==0 && pt.y>pt0.y){
-				/*
-				 * first new char is bigger than first char we're
-				 * displacing, causing line wrap. ugly special case.
-				 */
-				r.min = opt0;
-				r.max = opt0;
-				r.max.x = f->r.max.x;
+	if(!f->rtl){
+		/*
+		 * Move the old stuff down to make room.  The loop will move the stuff
+		 * between the insertion and the point where the x's lined up.
+		 * The draw()s above moved everything down after the point they lined up.
+		 */
+		for((y=pt1.y==f->r.max.y?pt1.y:0),b = &f->box[n0-1]; --npts>=0; --b){
+			pt = pts[npts].pt1;
+			if(b->nrune > 0){
+				r.min = pt;
+				r.max = r.min;
+				r.max.x += b->wid;
 				r.max.y += f->font->height;
-				if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
-					col = f->cols[HIGH];
-				else
-					col = f->cols[BACK];
-				draw(f->b, r, col, nil, r.min);
-			}else if(pt.y < y){
+				draw(f->b, r, f->b, nil, pts[npts].pt0);
+				/* clear bit hanging off right */
+				if(npts==0 && pt.y>pt0.y){
+					/*
+					 * first new char is bigger than first char we're
+					 * displacing, causing line wrap. ugly special case.
+					 */
+					r.min = opt0;
+					r.max = opt0;
+					r.max.x = f->r.max.x;
+					r.max.y += f->font->height;
+					if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
+						col = f->cols[HIGH];
+					else
+						col = f->cols[BACK];
+					draw(f->b, r, col, nil, r.min);
+				}else if(pt.y < y){
+					r.min = pt;
+					r.max = pt;
+					r.min.x += b->wid;
+					r.max.x = f->r.max.x;
+					r.max.y += f->font->height;
+					if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
+						col = f->cols[HIGH];
+					else
+						col = f->cols[BACK];
+					draw(f->b, r, col, nil, r.min);
+				}
+				y = pt.y;
+				cn0 -= b->nrune;
+			}else{
 				r.min = pt;
 				r.max = pt;
-				r.min.x += b->wid;
-				r.max.x = f->r.max.x;
+				r.max.x += b->wid;
 				r.max.y += f->font->height;
-				if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
+				if(r.max.x >= f->r.max.x)
+					r.max.x = f->r.max.x;
+				cn0--;
+				if(f->p0<=cn0 && cn0<f->p1){ /* b is inside selection */
 					col = f->cols[HIGH];
-				else
+					tcol = f->cols[HTEXT];
+				}else{
 					col = f->cols[BACK];
+					tcol = f->cols[TEXT];
+				}
 				draw(f->b, r, col, nil, r.min);
+				y = 0;
+				if(pt.x == f->r.min.x)
+					y = pt.y;
 			}
-			y = pt.y;
-			cn0 -= b->nrune;
-		}else{
-			r.min = pt;
-			r.max = pt;
-			r.max.x += b->wid;
-			r.max.y += f->font->height;
-			if(r.max.x >= f->r.max.x)
-				r.max.x = f->r.max.x;
-			cn0--;
-			if(f->p0<=cn0 && cn0<f->p1){ /* b is inside selection */
-				col = f->cols[HIGH];
-				tcol = f->cols[HTEXT];
-			}else{
-				col = f->cols[BACK];
-				tcol = f->cols[TEXT];
-			}
-			draw(f->b, r, col, nil, r.min);
-			y = 0;
-			if(pt.x == f->r.min.x)
-				y = pt.y;
 		}
+		/* insertion can extend the selection, so the condition here is different */
+		if(f->p0<p0 && p0<=f->p1){
+			col = f->cols[HIGH];
+			tcol = f->cols[HTEXT];
+		}else{
+			col = f->cols[BACK];
+			tcol = f->cols[TEXT];
+		}
+		frselectpaint(f, ppt0, ppt1, col);
+		_frdrawtext(&frame, ppt0, tcol, col);
 	}
-	/* insertion can extend the selection, so the condition here is different */
-	if(f->p0<p0 && p0<=f->p1){
-		col = f->cols[HIGH];
-		tcol = f->cols[HTEXT];
-	}else{
-		col = f->cols[BACK];
-		tcol = f->cols[TEXT];
-	}
-	frselectpaint(f, ppt0, ppt1, col);
-	_frdrawtext(&frame, ppt0, tcol, col);
 	_fraddbox(f, nn0, frame.nbox);
 	for(n=0; n<frame.nbox; n++)
 		f->box[nn0+n] = frame.box[n];
@@ -287,13 +290,17 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 		f->p1 += frame.nchars;
 	if(f->p1 > f->nchars)
 		f->p1 = f->nchars;
+	if(f->rtl
 #ifdef HAVE_HARFBUZZ
-	if(hb_font_supported(f->font)){
+	   || hb_font_supported(f->font)
+#endif
+	){
 		int ry0 = opt0.y < ppt0.y ? opt0.y : ppt0.y;
-		int ry1 = pt1.y > ppt1.y ? pt1.y : ppt1.y;
+		int ry1 = f->rtl && pt1.y != pt0.y
+		        ? (f->r.max.y - f->font->height)
+		        : (pt1.y > ppt1.y ? pt1.y : ppt1.y);
 		_frredrawlines(f, ry0, ry1);
 	}
-#endif
 	if(f->p0 == f->p1)
 		frtick(f, frptofchar(f, f->p0), 1);
 }

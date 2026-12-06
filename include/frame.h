@@ -51,6 +51,7 @@ struct Frame
 	int			ticked;	/* flag: is tick onscreen? */
 	int			noredraw;	/* don't draw on the screen */
 	int			tickscale;	/* tick scaling factor */
+	int			rtl;		/* non-zero for right-to-left base direction */
 };
 
 ulong	frcharofpt(Frame*, Point);

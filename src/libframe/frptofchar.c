@@ -47,7 +47,40 @@ _frptofcharptb(Frame *f, ulong p, Point pt, int bn)
 Point
 frptofchar(Frame *f, ulong p)
 {
-	return _frptofcharptb(f, p, f->r.min, 0);
+	Frbox *b;
+	Point pt;
+	int bn, l, boxw, rx, lx;
+
+	if(!f->rtl)
+		return _frptofcharptb(f, p, f->r.min, 0);
+
+	pt = f->r.min;
+	for(bn = 0, b = f->box; bn < f->nbox; bn++, b++){
+		_frcklinewrap(f, &pt, b);
+		boxw = (b->nrune < 0 && b->bc == '\n') ? 0 : b->wid;
+		rx = f->r.max.x - (pt.x - f->r.min.x);
+		lx = rx - boxw;
+		if(p < (l = NRUNE(b))){
+			if(b->nrune > 0){
+#ifdef HAVE_HARFBUZZ
+				if(hb_font_supported(f->font))
+					pt.x = lx + fontxofchar_dir(f->font, (char*)b->ptr, (int)p, 1);
+				else
+#endif
+					pt.x = lx + (b->wid - stringnwidth(f->font, (char*)b->ptr, (int)p));
+				if(pt.x < f->r.min.x)
+					pt.x = f->r.min.x;
+				if(pt.x > f->r.max.x)
+					pt.x = f->r.max.x;
+			}else{
+				pt.x = rx;
+			}
+			return pt;
+		}
+		p -= l;
+		_fradvance(f, &pt, b);
+	}
+	return Pt(f->r.max.x - (pt.x - f->r.min.x), pt.y);
 }
 
 Point
@@ -86,6 +119,8 @@ frcharofpt(Frame *f, Point pt)
 	Rune r;
 
 	pt = _frgrid(f, pt);
+	if(pt.x < f->r.min.x)
+		pt.x = f->r.min.x;
 	qt = f->r.min;
 	for(b=f->box,bn=0,p=0; bn<f->nbox && qt.y<pt.y; bn++,b++){
 		_frcklinewrap(f, &qt, b);
@@ -93,6 +128,51 @@ frcharofpt(Frame *f, Point pt)
 			break;
 		_fradvance(f, &qt, b);
 		p += NRUNE(b);
+	}
+	if(f->rtl){
+		for(; bn<f->nbox; bn++,b++){
+			int boxw, rx, lx;
+			_frcklinewrap(f, &qt, b);
+			if(qt.y > pt.y)
+				break;
+			boxw = (b->nrune < 0 && b->bc == '\n') ? 0 : b->wid;
+			rx = f->r.max.x - (qt.x - f->r.min.x);
+			lx = rx - boxw;
+			if(pt.x >= rx)
+				break;
+			if(pt.x >= lx){
+				if(b->nrune > 0){
+					int off = 0;
+#ifdef HAVE_HARFBUZZ
+					if(hb_font_supported(f->font))
+						off = fontcharofx_dir(f->font, (char*)b->ptr, pt.x - lx, 1);
+					else
+#endif
+					{
+						int target = rx - pt.x;
+						int x = 0;
+						s = b->ptr;
+						while(*s){
+							w = (*s < Runeself) ? 1 : chartorune(&r, (char*)s);
+							x += stringnwidth(f->font, (char*)s, 1);
+							if(x > target)
+								break;
+							s += w;
+							off++;
+						}
+					}
+					if(off > b->nrune)
+						off = b->nrune;
+					p += off;
+				}
+				break;
+			}
+			if(b->nrune < 0 && b->bc == '\n')
+				break;
+			p += NRUNE(b);
+			_fradvance(f, &qt, b);
+		}
+		return p;
 	}
 	for(; bn<f->nbox && qt.x<=pt.x; bn++,b++){
 		_frcklinewrap(f, &qt, b);
