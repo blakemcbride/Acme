@@ -7,21 +7,55 @@
 #include <hbshape.h>
 #endif
 
+static Point
+trimframe(Frame *f)
+{
+	Point pt;
+	Frbox *b;
+	ulong p;
+	int nb, n;
+
+	pt = f->r.min;
+	p = 0;
+	for(nb = 0; nb < f->nbox; nb++){
+		b = &f->box[nb];
+		_frcklinewrap(f, &pt, b);
+		if(pt.y >= f->r.max.y){
+			_frdelbox(f, nb, f->nbox-1);
+			f->nchars = p;
+			break;
+		}
+		if(b->nrune > 0 && pt.x + b->wid > f->r.max.x){
+			n = _frcanfit(f, pt, b);
+			if(n == 0){
+				_frdelbox(f, nb, f->nbox-1);
+				f->nchars = p;
+				break;
+			}
+			if(n != b->nrune){
+				_frsplitbox(f, nb, n);
+				b = &f->box[nb];
+			}
+		}
+		p += NRUNE(b);
+		_fradvance(f, &pt, b);
+	}
+	return pt;
+}
+
 int
 frdelete(Frame *f, ulong p0, ulong p1)
 {
-	Point pt0, pt1, ppt0;
+	Point pt0, pt1, ppt0, endpt, pre_end, check0, check1;
 	Frbox *b;
 	int n0, n1, n, w0;
-	ulong cn1;
+	ulong cn1, new_nchars, p_after, p_check;
 	Rectangle r;
-	int nn0;
+	int nn0, old_nlines, expected_nlines, needredraw;
+	int ry0, ry1;
 	Image *col;
-	int ry0, ry1, expected_nlines, has_after;
-	Point after0;
-	ulong p_after;
 
-	if(p0>=f->nchars || p0==p1 || f->b==nil)
+	if(p0>=f->nchars || p0>=p1 || f->b==nil)
 		return 0;
 	if(p1 > f->nchars)
 		p1 = f->nchars;
@@ -113,14 +147,28 @@ frdelete(Frame *f, ulong p0, ulong p1)
 		}
 	}
 	_frclosebox(f, n0, n1-1);
-	ry0 = ppt0.y;
-	ry1 = (f->rtl && pt1.y != pt0.y) ? (f->r.max.y - f->font->height) : pt0.y;
-	expected_nlines = f->nlines - (pt1.y - pt0.y)/f->font->height;
-	has_after = (n0 < f->nbox);
-	p_after = cn1 - (p1 - p0);
-	after0 = pt0;
-	if(has_after)
-		_frcklinewrap(f, &after0, &f->box[n0]);
+	old_nlines = f->nlines;
+	new_nchars = f->nchars - (p1 - p0);
+	endpt = pt0;
+	needredraw = f->rtl
+#ifdef HAVE_HARFBUZZ
+		|| hb_font_supported(f->font)
+#endif
+		;
+	expected_nlines = old_nlines;
+	p_check = new_nchars;
+	check0 = f->r.min;
+	if(needredraw){
+		pre_end = _frptofcharptb(f, new_nchars, f->r.min, 0);
+		expected_nlines = (pre_end.y - f->r.min.y)/f->font->height + (pre_end.x > f->r.min.x);
+		p_after = cn1 - (p1 - p0);
+		p_check = p_after;
+		if(n0 < f->nbox)
+			p_check += NRUNE(&f->box[n0]);
+		check0 = (p_check < new_nchars)
+			? _frptofcharptb(f, p_check, f->r.min, 0)
+			: pre_end;
+	}
 	if(nn0>0 && f->box[nn0-1].nrune>=0 && ppt0.x-f->box[nn0-1].wid>=(int)f->r.min.x){
 		--nn0;
 		ppt0.x -= f->box[nn0].wid;
@@ -134,46 +182,52 @@ frdelete(Frame *f, ulong p0, ulong p1)
 		f->p0 -= p1-p0;
 	else if(f->p0 > p0)
 		f->p0 = p0;
-	f->nchars -= p1-p0;
-	pt0 = _frptofcharptb(f, f->nchars, f->r.min, 0);
-	n = f->nlines;
+	f->nchars = new_nchars;
+	pt0 = trimframe(f);
+	if(f->p0 > f->nchars)
+		f->p0 = f->nchars;
+	if(f->p1 > f->nchars)
+		f->p1 = f->nchars;
 	f->nlines = (pt0.y-f->r.min.y)/f->font->height+(pt0.x>f->r.min.x);
-	if(f->rtl
-#ifdef HAVE_HARFBUZZ
-	   || hb_font_supported(f->font)
-#endif
-	){
-		if(f->rtl && f->nlines != expected_nlines)
+	f->lastlinefull = (pt0.y >= f->r.max.y);
+	if(needredraw){
+		ry0 = ppt0.y;
+		ry1 = endpt.y;
+		if((f->rtl && f->nlines != old_nlines)
+		   || f->nlines != expected_nlines
+		   || f->nchars != new_nchars){
 			ry1 = f->r.max.y - f->font->height;
-		else if(has_after && p_after < f->nchars){
-			Point after1;
+		}else{
+			check1 = (p_check < f->nchars)
+				? _frptofcharptb(f, p_check, f->r.min, 0)
+				: pt0;
+			if(check1.x != check0.x || check1.y != check0.y){
+				Point tpt;
+				int nb, stop_y;
 
-			after1 = _frptofcharptb(f, p_after, f->r.min, 0);
-			if(after1.x != after0.x || after1.y != after0.y){
-				if(f->nlines != expected_nlines){
-					ry1 = f->r.max.y - f->font->height;
-				}else{
-					Point tpt;
-					int nb;
+				stop_y = check1.y > check0.y ? check1.y : check0.y;
+				if(stop_y > ry1)
+					ry1 = stop_y;
+				tpt = ppt0;
+				for(nb = nn0; nb < f->nbox; nb++){
+					Frbox *tb;
 
-					tpt = ppt0;
-					for(nb = nn0; nb < f->nbox; nb++){
-						Frbox *tb;
-
-						tb = &f->box[nb];
-						_frcklinewrap(f, &tpt, tb);
-						if(tpt.y > ry1)
-							ry1 = tpt.y;
-						if(tpt.y >= after1.y && tb->nrune < 0 && tb->bc == '\n')
-							break;
-						_fradvance(f, &tpt, tb);
-					}
+					tb = &f->box[nb];
+					_frcklinewrap(f, &tpt, tb);
+					if(tpt.y > ry1)
+						ry1 = tpt.y;
+					if(tpt.y >= stop_y && tb->nrune < 0 && tb->bc == '\n')
+						break;
+					_fradvance(f, &tpt, tb);
 				}
 			}
 		}
-		_frredrawlines(f, ry0, ry1);
+		if(ry1 > f->r.max.y - f->font->height)
+			ry1 = f->r.max.y - f->font->height;
+		if(ry0 <= ry1)
+			_frredrawlines(f, ry0, ry1);
 	}
 	if(f->p0 == f->p1)
 		frtick(f, frptofchar(f, f->p0), 1);
-	return n - f->nlines;
+	return old_nlines - f->nlines;
 }
