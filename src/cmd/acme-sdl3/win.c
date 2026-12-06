@@ -537,6 +537,8 @@ winattachconsole(void)
 #include <signal.h>
 #include <sys/ioctl.h>
 extern int openpty(int *, int *, char *, struct termios *, struct winsize *);
+extern ssize_t readlink(const char *, char *, size_t);
+extern pid_t tcgetpgrp(int);
 
 #include <u.h>
 #include <libc.h>
@@ -587,6 +589,57 @@ addptyout(int winid, Rune *r, int nr)
 	nbsendp(cptyout, nil);
 }
 
+#ifdef __linux__
+/*
+ * Sync the Win window's tag name with the shell's current working directory
+ * so Acme's filename completion (Ctrl-F / Insert) and plumbing follow cd.
+ * Must be called with row.lk and winlock(w) held.
+ */
+static void
+winsynccwd(Window *w)
+{
+	char procpath[64], dir[4096];
+	ssize_t n;
+	pid_t pid;
+	Rune *rname;
+	int nname;
+	Runestr rs;
+
+	if(w->ptypid <= 0)
+		return;
+
+	/* Prefer foreground process group (tracks nested shells), fall back to shell pid */
+	n = -1;
+	if(w->ptyfd >= 0){
+		pid = tcgetpgrp(w->ptyfd);
+		if(pid > 0 && pid != w->ptypid){
+			snprint(procpath, sizeof procpath, "/proc/%d/cwd", (int)pid);
+			n = readlink(procpath, dir, sizeof(dir) - 1);
+		}
+	}
+	if(n <= 0){
+		snprint(procpath, sizeof procpath, "/proc/%d/cwd", (int)w->ptypid);
+		n = readlink(procpath, dir, sizeof(dir) - 1);
+	}
+	if(n <= 0)
+		return;
+	dir[n] = '\0';
+
+	/* Build "<dir>/-win" safely for UTF-8 paths */
+	nname = utflen(dir) + 5;
+	rname = runemalloc(nname + 1);
+	runesnprint(rname, nname + 1, "%s/-win", dir);
+	rs = cleanrname(runestr(rname, runestrlen(rname)));
+
+	/* Only redraw the tag when the directory actually changed */
+	if(rs.nr != w->body.file->nname ||
+	   memcmp(rs.r, w->body.file->name, rs.nr * sizeof(Rune)) != 0)
+		winsetname(w, rs.r, rs.nr);
+
+	free(rs.r);
+}
+#endif
+
 /*
  * Called from mousethread with row.lk held.
  * Flushes all pending PTY output into the respective windows.
@@ -620,6 +673,9 @@ flushptyout(void)
 			textshow(t, t->file->b.nc, t->file->b.nc, 1);
 			textscrdraw(t);
 			w->dirty = FALSE;
+#ifdef __linux__
+			winsynccwd(w);
+#endif
 			w->owner = owner;
 			winunlock(w);
 		}
