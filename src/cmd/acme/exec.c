@@ -72,6 +72,8 @@ struct Exectab
 	int		flag2;
 };
 
+static Rune LNoscroll[] = { 'N', 'o', 's', 'c', 'r', 'o', 'l', 'l', 0 };
+static Rune LScroll[] = { 'S', 'c', 'r', 'o', 'l', 'l', 0 };
 static Rune LAbort[] = { 'A', 'b', 'o', 'r', 't', 0 };
 static Rune LCut[] = { 'C', 'u', 't', 0 };
 static Rune LDel[] = { 'D', 'e', 'l', 0 };
@@ -104,6 +106,8 @@ static Rune LWin[] = { 'W', 'i', 'n', 0 };
 static Rune LZerox[] = { 'Z', 'e', 'r', 'o', 'x', 0 };
 
 Exectab exectab[] = {
+	{ LNoscroll,	winscroll,	FALSE,	0,	XXX	},
+	{ LScroll,	winscroll,	FALSE,	-1,	XXX	},
 	{ LAbort,		doabort,	FALSE,	XXX,		XXX,		},
 	{ LCut,		cut,		TRUE,	TRUE,	TRUE	},
 	{ LDel,		del,		FALSE,	FALSE,	XXX		},

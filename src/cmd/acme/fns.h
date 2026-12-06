@@ -113,6 +113,7 @@ int	ismtpt(char*);
 void	winexec(Text*, Text*, Text*, int, int, Rune*, int);
 void	winptytype(Window*, Text*, Rune);
 void	winptyclose(Window*);
+void	winscroll(Text*, Text*, Text*, int, int, Rune*, int);
 void	flushptyout(void);
 
 extern Channel	*cptyout;	/* chan(void*) */
