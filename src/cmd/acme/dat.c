@@ -43,7 +43,6 @@ char			*acmeshell;
 //char			*fontnames[2];
 extern char		wdir[]; /* must use extern because no dimension given */
 int			globalautoindent;
-int			globalptyscroll = TRUE;
 int			dodollarsigns;
 
 Channel	*cplumb;		/* chan(Plumbmsg*) */

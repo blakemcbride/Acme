@@ -173,14 +173,9 @@ flushptyout(void)
 				break;
 		}
 		if(w != nil){
-			uint oldnc = w->body.file->b.nc;
-			int atend = (w->body.q0 == oldnc && w->body.q1 == oldnc);
-			textinsert(&w->body, oldnc, po->r, po->nr, TRUE);
-			if(w->ptyscroll)
-				textshow(&w->body, w->body.file->b.nc, w->body.file->b.nc, 1);
-			else if(atend)
-				textsetselect(&w->body, w->body.file->b.nc, w->body.file->b.nc);
+			textinsert(&w->body, w->body.file->b.nc, po->r, po->nr, TRUE);
 			textscrdraw(&w->body);
+			textsetselect(&w->body, w->body.file->b.nc, w->body.file->b.nc);
 			w->body.iq1 = w->body.file->b.nc;
 			winsettag(w);
 		}
@@ -358,13 +353,13 @@ winptyclose(Window *w)
 }
 
 void
-winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
+winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *_4, int _5)
 {
 	Window *w;
 	WinPty *p;
 	Rune *rname;
 	char *dir;
-	int nname, i, ptyscroll;
+	int nname;
 	Runestr rs;
 	HANDLE hInRead = nil, hInWrite = nil;
 	HANDLE hOutRead = nil, hOutWrite = nil;
@@ -376,21 +371,7 @@ winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
 	char cmdline[512];
 	char *comspec;
 
-	USED(_0); USED(_1); USED(_2); USED(_3);
-
-	ptyscroll = globalptyscroll;
-	for(i = 0; arg != nil && i < narg; ){
-		while(i < narg && (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '\n'))
-			i++;
-		if(i + 1 < narg && arg[i] == '-'){
-			if(arg[i+1] == 's')
-				ptyscroll = TRUE;
-			else if(arg[i+1] == 'n' || arg[i+1] == 'S')
-				ptyscroll = FALSE;
-		}
-		while(i < narg && arg[i] != ' ' && arg[i] != '\t' && arg[i] != '\n')
-			i++;
-	}
+	USED(_0); USED(_1); USED(_2); USED(_3); USED(_4); USED(_5);
 
 	if(et->col == nil){
 		warning(nil, "Win: no column\n");
@@ -488,7 +469,6 @@ winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
 
 	w->ptyfd = p->readfd;
 	w->ptypid = (int)pi.dwProcessId;
-	w->ptyscroll = ptyscroll;
 	w->isscratch = TRUE;
 	w->dirty = FALSE;
 	w->autoindent = FALSE;
@@ -670,8 +650,7 @@ flushptyout(void)
 	Ptyout *p, *next, *list;
 	Window *w;
 	Text *t;
-	int owner, atend;
-	uint oldnc;
+	int owner;
 
 	qlock(&ptyoutlk);
 	list = ptyouts;
@@ -689,14 +668,9 @@ flushptyout(void)
 			if(owner == 0)
 				w->owner = 'W';
 			wincommit(w, t);
-			oldnc = t->file->b.nc;
-			atend = (t->q0 == oldnc && t->q1 == oldnc);
-			textinsert(t, oldnc, p->r, p->nr, TRUE);
+			textinsert(t, t->file->b.nc, p->r, p->nr, TRUE);
 			w->ptyboundary = t->file->b.nc;
-			if(w->ptyscroll)
-				textshow(t, t->file->b.nc, t->file->b.nc, 1);
-			else if(atend)
-				textsetselect(t, t->file->b.nc, t->file->b.nc);
+			textshow(t, t->file->b.nc, t->file->b.nc, 1);
 			textscrdraw(t);
 			w->dirty = FALSE;
 #ifdef __linux__
@@ -844,14 +818,14 @@ winptyclose(Window *w)
  * Win command: create a new window with an interactive bash session.
  */
 void
-winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
+winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *_4, int _5)
 {
 	Window *w;
 	int master, slave;
 	pid_t pid;
 	Rune *rname;
 	char *dir, *shell;
-	int nname, i, ptyscroll;
+	int nname;
 	Runestr rs;
 	struct termios term;
 	struct winsize wsz;
@@ -860,20 +834,8 @@ winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
 	USED(_1);
 	USED(_2);
 	USED(_3);
-
-	ptyscroll = globalptyscroll;
-	for(i = 0; arg != nil && i < narg; ){
-		while(i < narg && (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '\n'))
-			i++;
-		if(i + 1 < narg && arg[i] == '-'){
-			if(arg[i+1] == 's')
-				ptyscroll = TRUE;
-			else if(arg[i+1] == 'n' || arg[i+1] == 'S')
-				ptyscroll = FALSE;
-		}
-		while(i < narg && arg[i] != ' ' && arg[i] != '\t' && arg[i] != '\n')
-			i++;
-	}
+	USED(_4);
+	USED(_5);
 
 	if(et->col == nil){
 		warning(nil, "Win: no column\n");
@@ -966,7 +928,6 @@ winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
 
 	w->ptyfd = master;
 	w->ptypid = pid;
-	w->ptyscroll = ptyscroll;
 	w->isscratch = TRUE;
 	w->dirty = FALSE;
 	w->autoindent = FALSE;
@@ -981,81 +942,3 @@ winexec(Text *et, Text *_0, Text *_1, int _2, int _3, Rune *arg, int narg)
 }
 
 #endif /* !_WIN32 */
-
-static int
-runeieq(Rune *a, int na, char *b)
-{
-	int i;
-	Rune r;
-
-	for(i = 0; b[i] != '\0'; i++){
-		if(i >= na)
-			return 0;
-		r = a[i];
-		if(r >= 'A' && r <= 'Z')
-			r += 'a' - 'A';
-		if(r != (Rune)b[i])
-			return 0;
-	}
-	return i == na;
-}
-
-/*
- * Scroll / Noscroll command: toggle or set PTY autoscroll.
- * In a Win window, affects that window; in the top/column tag, affects globalptyscroll.
- */
-void
-winscroll(Text *et, Text *_0, Text *_1, int flag1, int _3, Rune *arg, int narg)
-{
-	Window *w;
-	int *target, newval;
-
-	USED(_0);
-	USED(_1);
-	USED(_3);
-
-	if(arg == nil)
-		narg = 0;
-
-	/* Trim whitespace from optional argument */
-	while(narg > 0 && (arg[0] == ' ' || arg[0] == '\t' || arg[0] == '\n')){
-		arg++;
-		narg--;
-	}
-	while(narg > 0 && (arg[narg-1] == ' ' || arg[narg-1] == '\t' || arg[narg-1] == '\n'))
-		narg--;
-
-	w = (et != nil) ? et->w : nil;
-	if(w == nil)
-		target = &globalptyscroll;
-	else if(w->ptyfd >= 0)
-		target = &w->ptyscroll;
-	else
-		return;
-
-	if(flag1 == 0)
-		newval = FALSE;
-	else if(narg > 0){
-		if(runeieq(arg, narg, "on") || runeieq(arg, narg, "1"))
-			newval = TRUE;
-		else if(runeieq(arg, narg, "off") || runeieq(arg, narg, "0"))
-			newval = FALSE;
-		else{
-			warning(nil, "Scroll: expected ON or OFF\n");
-			return;
-		}
-	}else
-		newval = !*target;
-
-	*target = newval;
-
-	/* Snap to the latest output when turning autoscroll back on */
-	if(w != nil){
-		if(w->ptyscroll){
-			wincommit(w, &w->body);
-			textshow(&w->body, w->body.file->b.nc, w->body.file->b.nc, 1);
-			textscrdraw(&w->body);
-		}
-		winsettag(w);
-	}
-}
