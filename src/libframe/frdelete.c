@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 int
 frdelete(Frame *f, ulong p0, ulong p1)
@@ -14,6 +17,11 @@ frdelete(Frame *f, ulong p0, ulong p1)
 	Rectangle r;
 	int nn0;
 	Image *col;
+#ifdef HAVE_HARFBUZZ
+	int ry0, ry1, expected_nlines, has_after;
+	Point after0;
+	ulong p_after;
+#endif
 
 	if(p0>=f->nchars || p0==p1 || f->b==nil)
 		return 0;
@@ -107,6 +115,16 @@ frdelete(Frame *f, ulong p0, ulong p1)
 			frselectpaint(f, pt0, pt2, f->cols[BACK]);
 	}
 	_frclosebox(f, n0, n1-1);
+#ifdef HAVE_HARFBUZZ
+	ry0 = ppt0.y;
+	ry1 = pt0.y;
+	expected_nlines = f->nlines - (pt1.y - pt0.y)/f->font->height;
+	has_after = (n0 < f->nbox);
+	p_after = cn1 - (p1 - p0);
+	after0 = pt0;
+	if(has_after)
+		_frcklinewrap(f, &after0, &f->box[n0]);
+#endif
 	if(nn0>0 && f->box[nn0-1].nrune>=0 && ppt0.x-f->box[nn0-1].wid>=(int)f->r.min.x){
 		--nn0;
 		ppt0.x -= f->box[nn0].wid;
@@ -121,10 +139,41 @@ frdelete(Frame *f, ulong p0, ulong p1)
 	else if(f->p0 > p0)
 		f->p0 = p0;
 	f->nchars -= p1-p0;
-	if(f->p0 == f->p1)
-		frtick(f, frptofchar(f, f->p0), 1);
 	pt0 = frptofchar(f, f->nchars);
 	n = f->nlines;
 	f->nlines = (pt0.y-f->r.min.y)/f->font->height+(pt0.x>f->r.min.x);
+#ifdef HAVE_HARFBUZZ
+	if(hb_font_supported(f->font)){
+		if(has_after && p_after < f->nchars){
+			Point after1;
+
+			after1 = frptofchar(f, p_after);
+			if(after1.x != after0.x || after1.y != after0.y){
+				if(f->nlines != expected_nlines){
+					ry1 = f->r.max.y - f->font->height;
+				}else{
+					Point tpt;
+					int nb;
+
+					tpt = ppt0;
+					for(nb = nn0; nb < f->nbox; nb++){
+						Frbox *tb;
+
+						tb = &f->box[nb];
+						_frcklinewrap(f, &tpt, tb);
+						if(tpt.y > ry1)
+							ry1 = tpt.y;
+						if(tpt.y >= after1.y && tb->nrune < 0 && tb->bc == '\n')
+							break;
+						_fradvance(f, &tpt, tb);
+					}
+				}
+			}
+		}
+		_frredrawlines(f, ry0, ry1);
+	}
+#endif
+	if(f->p0 == f->p1)
+		frtick(f, frptofchar(f, f->p0), 1);
 	return n - f->nlines;
 }

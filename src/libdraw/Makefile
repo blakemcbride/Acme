@@ -9,4 +9,8 @@ SRCS = alloc.c allocimagemix.c arith.c bezier.c border.c buildfont.c \
 	snarf.c string.c stringbg.c stringsubfont.c stringwidth.c subfont.c \
 	subfontcache.c subfontname.c unloadimage.c window.c writeimage.c \
 	writesubfont.c wsys.c unix.c
+ifeq ($(USE_HARFBUZZ),1)
+SRCS += hbshape.c
+EXTRA_CFLAGS += $(HB_CFLAGS)
+endif
 include ../mklib.mk

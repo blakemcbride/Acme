@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 #define	SLOP	25
 
@@ -141,8 +144,13 @@ _frmergebox(Frame *f, int bn)		/* merge bn and bn+1 */
 	b = &f->box[bn];
 	_frinsure(f, bn, NBYTE(&b[0])+NBYTE(&b[1])+1);
 	strcpy((char*)runeindex(b[0].ptr, b[0].nrune), (char*)b[1].ptr);
-	b[0].wid += b[1].wid;
 	b[0].nrune += b[1].nrune;
+#ifdef HAVE_HARFBUZZ
+	if(hb_font_supported(f->font))
+		b[0].wid = stringwidth(f->font, (char*)b[0].ptr);
+	else
+#endif
+		b[0].wid += b[1].wid;
 	_frdelbox(f, bn+1, bn+1);
 }
 

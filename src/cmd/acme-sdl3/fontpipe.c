@@ -724,6 +724,71 @@ fontproc(void *v)
 	free(a);
 }
 
+#ifdef HAVE_HARFBUZZ
+/*
+ * Resolve a Font->name ("Brill-Roman/12a/font") to its xfont index,
+ * pixel size, and antialias flag. Returns -1 for bitmap/non-FT fonts.
+ */
+int
+fontpipe_lookup(const char *fontname, int *pxsize, int *antialias)
+{
+	char name[256], *p, *q;
+	int i, sz;
+	int scale = 1;
+
+	if(fontname == nil)
+		return -1;
+	/* Strip optional /mnt/font/ prefix */
+	if(strncmp(fontname, "/mnt/font/", 10) == 0)
+		fontname += 10;
+	q = (char*)fontname;
+	while('0' <= *q && *q <= '9')
+		q++;
+	if(q > fontname && *q == '*'){
+		scale = atoi(fontname);
+		if(scale < 1)
+			scale = 1;
+		fontname = q + 1;
+	}
+	p = strchr(fontname, '/');
+	if(p == nil || (size_t)(p - fontname) >= sizeof(name))
+		return -1;
+	memmove(name, fontname, p - fontname);
+	name[p - fontname] = '\0';
+
+	sz = strtol(p + 1, &q, 10);
+	if(sz <= 0)
+		return -1;
+	*pxsize = sz;
+	*antialias = (*q == 'a');
+
+	for(i = 0; i < nxfont; i++)
+		if(strcmp(xfont[i].name, name) == 0)
+			return i;
+	return -1;
+}
+
+const char*
+fontpipe_filepath(int xidx, int *face_index)
+{
+	if(xidx < 0 || xidx >= nxfont)
+		return nil;
+	if(face_index)
+		*face_index = xfont[xidx].index; /* 0 if single-face font */
+	return xfont[xidx].fontfile;
+}
+
+int
+fontpipe_fallbacks(int *out, int maxout)
+{
+	if(g_nfbs <= 0)
+		return 0;
+	int n = g_nfbs < maxout ? g_nfbs : maxout;
+	memmove(out, g_fbs, n * sizeof(int));
+	return n;
+}
+#endif
+
 /*
  * Parse a font path like "DejaVuSans/13a/font" or "DejaVuSans/13a/x000000.bit"
  * Returns -1 on error, fills in Fontarg fields.

@@ -153,6 +153,11 @@ extern	char*	chantostr(char*, u32int);
 extern	u32int	strtochan(char*);
 extern	int		chantodepth(u32int);
 
+/* Whole-string shaped hit-testing and caret positioning (hbshape.c) */
+extern int fontxofchar(Font *f, const char *s, int nrunes);
+extern int fontcharofx(Font *f, const char *s, int xtarget);
+extern int fontfitrunes(Font *f, const char *s, int maxw);
+
 struct	Point
 {
 	int	x;

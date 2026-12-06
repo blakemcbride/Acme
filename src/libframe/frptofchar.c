@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 Point
 _frptofcharptb(Frame *f, ulong p, Point pt, int bn)
@@ -15,7 +18,14 @@ _frptofcharptb(Frame *f, ulong p, Point pt, int bn)
 	for(b = &f->box[bn]; bn<f->nbox; bn++,b++){
 		_frcklinewrap(f, &pt, b);
 		if(p < (l=NRUNE(b))){
-			if(b->nrune > 0)
+			if(b->nrune > 0){
+#ifdef HAVE_HARFBUZZ
+				if(hb_font_supported(f->font)){
+					pt.x += fontxofchar(f->font, (char*)b->ptr, (int)p);
+					if(pt.x > f->r.max.x)
+						pt.x = f->r.max.x;
+				}else
+#endif
 				for(s=b->ptr; p>0; s+=w, p--){
 					if((r = *s) < Runeself)
 						w = 1;
@@ -25,6 +35,7 @@ _frptofcharptb(Frame *f, ulong p, Point pt, int bn)
 					if(r==0 || pt.x>f->r.max.x)
 						drawerror(f->display, "frptofchar");
 				}
+			}
 			break;
 		}
 		p -= l;
@@ -91,6 +102,15 @@ frcharofpt(Frame *f, Point pt)
 			if(b->nrune < 0)
 				_fradvance(f, &qt, b);
 			else{
+#ifdef HAVE_HARFBUZZ
+				if(hb_font_supported(f->font)){
+					int off = fontcharofx(f->font, (char*)b->ptr, pt.x - qt.x);
+					if(off > b->nrune)
+						off = b->nrune;
+					p += off;
+					break;
+				}
+#endif
 				s = b->ptr;
 				for(;;){
 					if((r = *s) < Runeself)

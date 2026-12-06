@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 #define	DELTA	25
 #define	TMPSIZE	256
@@ -12,9 +15,9 @@ static
 Point
 bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 {
-	int w, c, nb, delta, nl, nr, rw;
+	int c, nb, delta, nl, nr, rw;
 	Frbox *b;
-	char *s, tmp[TMPSIZE+3];	/* +3 for rune overflow */
+	char *s, tmp[TMPSIZE+UTFmax];	/* +UTFmax for rune overflow */
 	uchar *p;
 
 	frame.r = f->r;
@@ -46,7 +49,6 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 		}else{
 			s = tmp;
 			nr = 0;
-			w = 0;
 			while(sp < ep){
 				c = *sp;
 				if(c=='\t' || c=='\n')
@@ -54,7 +56,6 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 				rw = runetochar(s, sp);
 				if(s+rw >= tmp+TMPSIZE)
 					break;
-				w += runestringnwidth(frame.font, sp, 1);
 				sp++;
 				s += rw;
 				nr++;
@@ -64,7 +65,7 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 			b = &frame.box[nb];
 			b->ptr = p;
 			memmove(p, tmp, s-tmp);
-			b->wid = w;
+			b->wid = stringwidth(frame.font, (char*)p);
 			b->nrune = nr;
 			frame.nchars += nr;
 		}
@@ -286,6 +287,13 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 		f->p1 += frame.nchars;
 	if(f->p1 > f->nchars)
 		f->p1 = f->nchars;
+#ifdef HAVE_HARFBUZZ
+	if(hb_font_supported(f->font)){
+		int ry0 = opt0.y < ppt0.y ? opt0.y : ppt0.y;
+		int ry1 = pt1.y > ppt1.y ? pt1.y : ppt1.y;
+		_frredrawlines(f, ry0, ry1);
+	}
+#endif
 	if(f->p0 == f->p1)
 		frtick(f, frptofchar(f, f->p0), 1);
 }

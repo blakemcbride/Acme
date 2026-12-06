@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 void
 _frdrawtext(Frame *f, Point pt, Image *text, Image *back)
@@ -58,7 +61,10 @@ Point
 frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 {
 	Frbox *b;
-	int nb, nr, w, x, trim;
+	int nb, nr, w, x, trim, off0;
+#ifdef HAVE_HARFBUZZ
+	int x0;
+#endif
 	Point qt;
 	uint p;
 	char *ptr;
@@ -83,9 +89,11 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 				draw(f->b, Rect(qt.x, qt.y, f->r.max.x, pt.y), back, nil, qt);
 		}
 		ptr = (char*)b->ptr;
+		off0 = 0;
 		if(p < p0){	/* beginning of region: advance into box */
-			ptr += nbytes(ptr, p0-p);
-			nr -= (p0-p);
+			off0 = p0 - p;
+			ptr += nbytes(ptr, off0);
+			nr -= off0;
 			p = p0;
 		}
 		trim = 0;
@@ -93,16 +101,37 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 			nr -= (p+nr)-p1;
 			trim = 1;
 		}
+#ifdef HAVE_HARFBUZZ
+		x0 = 0;
+#endif
 		if(b->nrune<0 || nr==b->nrune)
 			w = b->wid;
-		else
-			w = stringnwidth(f->font, ptr, nr);
+		else{
+#ifdef HAVE_HARFBUZZ
+			if(hb_font_supported(f->font)){
+				int off1 = off0 + nr;
+				int x1;
+				x0 = off0 > 0 ? fontxofchar(f->font, (char*)b->ptr, off0) : 0;
+				x1 = off1 < b->nrune ? fontxofchar(f->font, (char*)b->ptr, off1) : b->wid;
+				w = x1 - x0;
+				if(w < 0)
+					w = 0;
+			}else
+#endif
+				w = stringnwidth(f->font, ptr, nr);
+		}
 		x = pt.x+w;
 		if(x > f->r.max.x)
 			x = f->r.max.x;
 		draw(f->b, Rect(pt.x, pt.y, x, pt.y+f->font->height), back, nil, pt);
-		if(b->nrune >= 0)
-			stringnbg(f->b, pt, text, ZP, f->font, ptr, nr, back, ZP);
+		if(b->nrune >= 0){
+#ifdef HAVE_HARFBUZZ
+			if(hb_font_supported(f->font) && nr != b->nrune)
+				fontdrawclip(f->b, Pt(pt.x - x0, pt.y), text, ZP, f->font, (char*)b->ptr, pt.x, x);
+			else
+#endif
+				stringnbg(f->b, pt, text, ZP, f->font, ptr, nr, back, ZP);
+		}
 		pt.x += w;
 	    Continue:
 		b++;
@@ -116,6 +145,64 @@ frdrawsel0(Frame *f, Point pt, ulong p0, ulong p1, Image *back, Image *text)
 			draw(f->b, Rect(qt.x, qt.y, f->r.max.x, pt.y), back, nil, qt);
 	}
 	return pt;
+}
+
+void
+_frredrawlines(Frame *f, int y0, int y1)
+{
+	Frbox *b;
+	Point pt, qpt;
+	int nb, have0;
+	ulong p, q0, q1;
+
+	if(f->noredraw || f->b == nil)
+		return;
+	if(y0 < f->r.min.y)
+		y0 = f->r.min.y;
+	if(y1 >= f->r.max.y)
+		y1 = f->r.max.y - f->font->height;
+	if(y0 > y1)
+		return;
+
+	pt = f->r.min;
+	qpt = pt;
+	q0 = 0;
+	q1 = 0;
+	have0 = 0;
+	for(nb=0, b=f->box, p=0; nb<f->nbox; nb++, b++){
+		_frcklinewrap(f, &pt, b);
+		if(pt.y > y1)
+			break;
+		if(pt.y >= y0){
+			if(!have0){
+				q0 = p;
+				qpt = pt;
+				have0 = 1;
+			}
+			q1 = p + NRUNE(b);
+		}
+		_fradvance(f, &pt, b);
+		p += NRUNE(b);
+	}
+
+	draw(f->b, Rect(f->r.min.x, y0, f->r.max.x, y1 + f->font->height),
+	     f->cols[BACK], nil, Pt(f->r.min.x, y0));
+	if(!have0 || q0 >= q1)
+		return;
+
+	if(f->p0 == f->p1 || f->p1 <= q0 || f->p0 >= q1){
+		frdrawsel0(f, qpt, q0, q1, f->cols[BACK], f->cols[TEXT]);
+	}else{
+		ulong s0 = f->p0 > q0 ? f->p0 : q0;
+		ulong s1 = f->p1 < q1 ? f->p1 : q1;
+		pt = qpt;
+		if(q0 < s0)
+			pt = frdrawsel0(f, pt, q0, s0, f->cols[BACK], f->cols[TEXT]);
+		if(s0 < s1)
+			pt = frdrawsel0(f, pt, s0, s1, f->cols[HIGH], f->cols[HTEXT]);
+		if(s1 < q1)
+			frdrawsel0(f, pt, s1, q1, f->cols[BACK], f->cols[TEXT]);
+	}
 }
 
 void

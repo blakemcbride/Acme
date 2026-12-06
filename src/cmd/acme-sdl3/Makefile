@@ -1,6 +1,7 @@
 # GNU Makefile for standalone acme (SDL3)
 #
-# Prerequisites: gcc, SDL3, FreeType, fontconfig development libraries.
+# Prerequisites: gcc, SDL3, FreeType, fontconfig development libraries
+# (plus HarfBuzz for glyph shaping; disable with USE_HARFBUZZ=0).
 #
 # Usage:
 #   make                Build acme
@@ -16,9 +17,13 @@ ifneq (,$(findstring NT,$(UNAME_S)))
 # if set, so building from MINGW64 / CLANG64 still works.
 MSYS_PREFIX ?= $(if $(MSYSTEM_PREFIX),$(MSYSTEM_PREFIX),/ucrt64)
 CC = $(MSYS_PREFIX)/bin/gcc
+PKG_CONFIG ?= $(MSYS_PREFIX)/bin/pkg-config
 else
 CC ?= cc
+PKG_CONFIG ?= pkg-config
 endif
+
+USE_HARFBUZZ ?= $(shell $(PKG_CONFIG) --exists harfbuzz && echo 1 || echo 0)
 
 # GCC-only warning flags (clang does not support these)
 GCC_WARN_FLAGS = \
@@ -29,24 +34,32 @@ GCC_WARN_FLAGS = \
 	-Wno-unused-but-set-variable
 
 ifeq ($(UNAME_S),Darwin)
-FREETYPE_CFLAGS := $(shell pkg-config --cflags freetype2 2>/dev/null || echo "-I/opt/homebrew/include/freetype2 -I/opt/homebrew/include")
-FREETYPE_LDFLAGS := $(shell pkg-config --libs freetype2 2>/dev/null || echo "-L/opt/homebrew/lib -lfreetype")
-SDL3_CFLAGS := $(shell pkg-config --cflags sdl3 2>/dev/null)
-SDL3_LDFLAGS := $(shell pkg-config --libs sdl3 2>/dev/null || echo "-lSDL3")
-FONTCONFIG_CFLAGS := $(shell pkg-config --cflags fontconfig 2>/dev/null)
-FONTCONFIG_LDFLAGS := $(shell pkg-config --libs fontconfig 2>/dev/null || echo "-lfontconfig")
+FREETYPE_CFLAGS := $(shell $(PKG_CONFIG) --cflags freetype2 2>/dev/null || echo "-I/opt/homebrew/include/freetype2 -I/opt/homebrew/include")
+FREETYPE_LDFLAGS := $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null || echo "-L/opt/homebrew/lib -lfreetype")
+SDL3_CFLAGS := $(shell $(PKG_CONFIG) --cflags sdl3 2>/dev/null)
+SDL3_LDFLAGS := $(shell $(PKG_CONFIG) --libs sdl3 2>/dev/null || echo "-lSDL3")
+FONTCONFIG_CFLAGS := $(shell $(PKG_CONFIG) --cflags fontconfig 2>/dev/null)
+FONTCONFIG_LDFLAGS := $(shell $(PKG_CONFIG) --libs fontconfig 2>/dev/null || echo "-lfontconfig")
+ifeq ($(USE_HARFBUZZ),1)
+HARFBUZZ_CFLAGS := -DHAVE_HARFBUZZ $(shell $(PKG_CONFIG) --cflags harfbuzz 2>/dev/null || echo "-I/opt/homebrew/include/harfbuzz")
+HARFBUZZ_LDFLAGS := $(shell $(PKG_CONFIG) --libs harfbuzz 2>/dev/null || echo "-L/opt/homebrew/lib -lharfbuzz")
+endif
 PLATFORM_WARN_FLAGS =
 PLATFORM_LDFLAGS = -lm -lpthread -framework CoreFoundation
 else ifneq (,$(findstring NT,$(UNAME_S)))
 # Use -idirafter so MSYS2 toolchain headers don't shadow MSYS system
 # headers.  -idirafter is searched AFTER standard system includes, so
 # /usr/include/pthread.h is found before $(MSYS_PREFIX)/include/pthread.h.
-FREETYPE_CFLAGS := $(subst -I,-idirafter ,$(shell pkg-config --cflags freetype2 2>/dev/null))
-FREETYPE_LDFLAGS := $(shell pkg-config --libs freetype2 2>/dev/null || echo "-lfreetype")
-SDL3_CFLAGS := $(subst -I,-idirafter ,$(shell pkg-config --cflags sdl3 2>/dev/null))
-SDL3_LDFLAGS := $(shell pkg-config --libs sdl3 2>/dev/null || echo "-lSDL3")
-FONTCONFIG_CFLAGS := $(subst -I,-idirafter ,$(shell pkg-config --cflags fontconfig 2>/dev/null))
-FONTCONFIG_LDFLAGS := $(shell pkg-config --libs fontconfig 2>/dev/null || echo "-lfontconfig")
+FREETYPE_CFLAGS := $(subst -I,-idirafter ,$(shell $(PKG_CONFIG) --cflags freetype2 2>/dev/null))
+FREETYPE_LDFLAGS := $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null || echo "-lfreetype")
+SDL3_CFLAGS := $(subst -I,-idirafter ,$(shell $(PKG_CONFIG) --cflags sdl3 2>/dev/null))
+SDL3_LDFLAGS := $(shell $(PKG_CONFIG) --libs sdl3 2>/dev/null || echo "-lSDL3")
+FONTCONFIG_CFLAGS := $(subst -I,-idirafter ,$(shell $(PKG_CONFIG) --cflags fontconfig 2>/dev/null))
+FONTCONFIG_LDFLAGS := $(shell $(PKG_CONFIG) --libs fontconfig 2>/dev/null || echo "-lfontconfig")
+ifeq ($(USE_HARFBUZZ),1)
+HARFBUZZ_CFLAGS := -DHAVE_HARFBUZZ $(subst -I,-idirafter ,$(shell $(PKG_CONFIG) --cflags harfbuzz 2>/dev/null))
+HARFBUZZ_LDFLAGS :=
+endif
 PLATFORM_WARN_FLAGS = $(GCC_WARN_FLAGS)
 PLATFORM_LDFLAGS = -lm -lws2_32
 else
@@ -56,6 +69,10 @@ SDL3_CFLAGS =
 SDL3_LDFLAGS = -lSDL3
 FONTCONFIG_CFLAGS =
 FONTCONFIG_LDFLAGS = -lfontconfig
+ifeq ($(USE_HARFBUZZ),1)
+HARFBUZZ_CFLAGS := -DHAVE_HARFBUZZ $(shell $(PKG_CONFIG) --cflags harfbuzz 2>/dev/null || echo "-I/usr/include/harfbuzz")
+HARFBUZZ_LDFLAGS := $(shell $(PKG_CONFIG) --libs harfbuzz 2>/dev/null || echo "-lharfbuzz")
+endif
 PLATFORM_WARN_FLAGS = $(GCC_WARN_FLAGS)
 PLATFORM_LDFLAGS = -lm -lutil -lresolv -lpthread -ldl
 endif
@@ -63,6 +80,7 @@ endif
 CFLAGS = -O2 -c \
 	-I$(PLAN9)/include \
 	$(FREETYPE_CFLAGS) \
+	$(HARFBUZZ_CFLAGS) \
 	$(SDL3_CFLAGS) \
 	$(FONTCONFIG_CFLAGS) \
 	-Wall \
@@ -84,12 +102,13 @@ CFLAGS = -O2 -c \
 ifneq (,$(findstring NT,$(UNAME_S)))
 # Windows: static linking, standalone .exe with no DLL dependencies
 # beyond Windows system DLLs.  All transitive deps listed explicitly.
+# Repeat -lfreetype after -lharfbuzz to resolve hb-ft -> FT_* symbols.
 LDFLAGS = -static -L$(PLAN9)/lib -L$(MSYS_PREFIX)/lib \
 	-lsec -lauth -lauthsrv -lmemdraw -lndb -lplumb \
 	-lmemlayer -lframe -ldraw -l9pclient -lip -lmp -lmux \
 	-lthread -lregexp9 -lcomplete -lbio -l9 -lthread -l9 -lsec -l9 \
 	-lSDL3 -lfontconfig -lfreetype \
-	-lharfbuzz -lgraphite2 -lglib-2.0 \
+	-lharfbuzz -lfreetype -lgraphite2 -lglib-2.0 \
 	-lexpat -lbrotlidec -lbrotlicommon -lbz2 -lpng16 -lz -lintl -liconv \
 	-lpcre2-8 \
 	-lm -lpthread -lstdc++ \
@@ -102,11 +121,14 @@ TARGET = $(PLAN9)/bin/acme.exe
 else
 SDL3_LDFLAGS_FIXED := $(SDL3_LDFLAGS)
 
+# Place HARFBUZZ_LDFLAGS and FREETYPE_LDFLAGS after -ldraw so static
+# archive references from libdraw/hbshape.o resolve cleanly on GNU ld.
 LDFLAGS = -L$(PLAN9)/lib \
 	$(SDL3_LDFLAGS_FIXED) $(FONTCONFIG_LDFLAGS) $(FREETYPE_LDFLAGS) -lz \
 	-lsec -lauth -lauthsrv -lmemdraw -lndb -lplumb \
 	-lmemlayer -lframe -ldraw -l9pclient -lip -lmp -lmux \
 	-lthread -lregexp9 -lcomplete -lbio -l9 -lthread -l9 -lsec -l9 \
+	$(HARFBUZZ_LDFLAGS) $(FREETYPE_LDFLAGS) \
 	$(PLATFORM_LDFLAGS)
 
 TARGET = $(PLAN9)/bin/acme
