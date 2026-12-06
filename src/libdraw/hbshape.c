@@ -225,31 +225,92 @@ static int
 is_combining_rune(Rune r)
 {
 	return (r >= 0x0300 && r <= 0x036F) ||
+	       (r >= 0x0591 && r <= 0x05BD) ||
+	       r == 0x05BF || r == 0x05C1 || r == 0x05C2 ||
+	       r == 0x05C4 || r == 0x05C5 || r == 0x05C7 ||
+	       (r >= 0x0610 && r <= 0x061A) ||
+	       (r >= 0x064B && r <= 0x065F) ||
+	       r == 0x0670 ||
+	       (r >= 0x06D6 && r <= 0x06ED) ||
 	       (r >= 0x1AB0 && r <= 0x1AFF) ||
 	       (r >= 0x1DC0 && r <= 0x1DFF) ||
 	       (r >= 0x20D0 && r <= 0x20FF) ||
 	       (r >= 0xFE20 && r <= 0xFE2F);
 }
 
+enum {
+	BIDI_NEUTRAL = 0,
+	BIDI_LTR     = 1,
+	BIDI_RTL     = 2,
+	BIDI_NUM     = 3
+};
+
+static int
+classify_bidi(Rune r)
+{
+	if(r == 0x200F || r == 0x061C || r == 0x202B || r == 0x202E || r == 0x2067)
+		return BIDI_RTL;
+	if(r == 0x200E || r == 0x202A || r == 0x202D || r == 0x2066)
+		return BIDI_LTR;
+	if((r >= '0' && r <= '9') ||
+	   (r >= 0x0660 && r <= 0x0669) ||
+	   (r >= 0x06F0 && r <= 0x06F9))
+		return BIDI_NUM;
+	if((r >= 0x0590 && r <= 0x08FF) ||
+	   (r >= 0xFB1D && r <= 0xFDFF) ||
+	   (r >= 0xFE70 && r <= 0xFEFF) ||
+	   (r >= 0x10800 && r <= 0x10FFF) ||
+	   (r >= 0x1E800 && r <= 0x1E95F))
+		return BIDI_RTL;
+	if(r <= 0x0040 ||
+	   (r >= 0x005B && r <= 0x0060) ||
+	   (r >= 0x007B && r <= 0x00BF) ||
+	   (r >= 0x2000 && r <= 0x2BFF) ||
+	   (r >= 0x3000 && r <= 0x303F) ||
+	   (r >= 0xFE00 && r <= 0xFE6F) ||
+	   (r >= 0xFF01 && r <= 0xFF0F) ||
+	   (r >= 0xFF1A && r <= 0xFF20) ||
+	   is_combining_rune(r))
+		return BIDI_NEUTRAL;
+	return BIDI_LTR;
+}
+
+typedef struct BidiRun BidiRun;
+struct BidiRun {
+	int start;
+	int end;
+	hb_direction_t dir;
+};
+
+typedef struct FontSubRun FontSubRun;
+struct FontSubRun {
+	int start;
+	int end;
+	HbFace *hf;
+};
+
 /*
  * Shape a run [run_start, run_start + run_len) with a single HbFace
- * and invoke callback.
+ * and invoke callback in visual left-to-right order.
  */
 typedef void (*ShapeCb)(void *aux, HbFace *hf, int run_start, int run_len,
+                        hb_direction_t dir,
                         hb_glyph_info_t *info, hb_glyph_position_t *pos,
                         uint nglyphs);
 
 static void
-shape_runs(Font *f, const Rune *r, int nr, ShapeCb cb, void *aux)
+shape_runs_dir(Font *f, const Rune *r, int nr, int base_rtl, ShapeCb cb, void *aux)
 {
-	if(r == nil || nr <= 0)
-		return;
 	int xidx, pxsize, aa;
-	HbFace *primary, *cur_face, *next_face;
+	HbFace *primary;
 	hb_buffer_t *buf;
-	int i, start;
+	uchar cls_stack[256], *cls;
+	BidiRun druns_stack[64], *druns;
+	FontSubRun fruns_stack[64], *fruns;
+	int ndruns, dcap, m, i;
+	int base_cls = base_rtl ? BIDI_RTL : BIDI_LTR;
 
-	if(nr <= 0)
+	if(r == nil || nr <= 0)
 		return;
 	xidx = fontpipe_lookup(f->name, &pxsize, &aa);
 	if(xidx < 0)
@@ -258,45 +319,143 @@ shape_runs(Font *f, const Rune *r, int nr, ShapeCb cb, void *aux)
 	if(primary == nil)
 		return;
 
+	cls = (nr <= (int)nelem(cls_stack)) ? cls_stack : malloc(nr);
+	if(cls == nil)
+		return;
+
+	for(i = 0; i < nr; i++)
+		cls[i] = (uchar)classify_bidi(r[i]);
+
+	/* Resolve neutrals per UAX #9 W7/N1/N2 */
+	for(i = 0; i < nr; ) {
+		if(cls[i] != BIDI_NEUTRAL) {
+			i++;
+			continue;
+		}
+		int j = i;
+		int prev = (i > 0) ? cls[i - 1] : base_cls;
+		int next, resolved;
+		while(j < nr && cls[j] == BIDI_NEUTRAL)
+			j++;
+		next = (j < nr) ? cls[j] : base_cls;
+		if(prev == BIDI_RTL && next == BIDI_RTL)
+			resolved = BIDI_RTL;
+		else if((prev == BIDI_LTR || prev == BIDI_NUM) &&
+		        (next == BIDI_LTR || next == BIDI_NUM))
+			resolved = BIDI_LTR;
+		else
+			resolved = base_cls;
+		while(i < j)
+			cls[i++] = (uchar)resolved;
+	}
+	for(i = 0; i < nr; i++) {
+		if(cls[i] == BIDI_NUM)
+			cls[i] = BIDI_LTR;
+	}
+
+	/* Collect contiguous directional runs in logical order */
+	druns = druns_stack;
+	dcap = (int)nelem(druns_stack);
+	ndruns = 0;
+	for(i = 0; i < nr; ) {
+		int j = i + 1;
+		while(j < nr && cls[j] == cls[i])
+			j++;
+		if(ndruns >= dcap) {
+			int ncap = dcap * 2;
+			BidiRun *nb = (druns == druns_stack)
+			            ? malloc(ncap * sizeof(BidiRun))
+			            : realloc(druns, ncap * sizeof(BidiRun));
+			if(nb == nil)
+				break;
+			if(druns == druns_stack)
+				memmove(nb, druns_stack, ndruns * sizeof(BidiRun));
+			druns = nb;
+			dcap = ncap;
+		}
+		druns[ndruns].start = i;
+		druns[ndruns].end = j;
+		druns[ndruns].dir = (cls[i] == BIDI_RTL) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR;
+		ndruns++;
+		i = j;
+	}
+
 	buf = hb_buffer_create();
 	hb_buffer_set_cluster_level(buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
-	start = 0;
-	cur_face = resolve_rune_face(primary, pxsize, r[0]);
 
-	for(i = 1; i <= nr; i++) {
-		if(i < nr) {
-			/* Keep combining marks attached to their base glyph's face if supported */
-			if(is_combining_rune(r[i]) && FT_Get_Char_Index(cur_face->ft, (FT_ULong)r[i]) != 0)
-				next_face = cur_face;
-			else
-				next_face = resolve_rune_face(primary, pxsize, r[i]);
-		} else {
-			next_face = nil;
+	/* Visit directional runs in visual left-to-right order */
+	for(m = 0; m < ndruns; m++) {
+		int dm = base_rtl ? (ndruns - 1 - m) : m;
+		int d_start = druns[dm].start;
+		int d_end = druns[dm].end;
+		hb_direction_t dir = druns[dm].dir;
+		int nfruns = 0, fcap = (int)nelem(fruns_stack), k, start;
+		HbFace *cur_face;
+
+		fruns = fruns_stack;
+		start = d_start;
+		cur_face = resolve_rune_face(primary, pxsize, r[d_start]);
+
+		for(i = d_start + 1; i <= d_end; i++) {
+			HbFace *next_face = nil;
+			if(i < d_end) {
+				if(is_combining_rune(r[i]) && FT_Get_Char_Index(cur_face->ft, (FT_ULong)r[i]) != 0)
+					next_face = cur_face;
+				else
+					next_face = resolve_rune_face(primary, pxsize, r[i]);
+			}
+			if(next_face != cur_face) {
+				if(nfruns >= fcap) {
+					int ncap = fcap * 2;
+					FontSubRun *nb = (fruns == fruns_stack)
+					               ? malloc(ncap * sizeof(FontSubRun))
+					               : realloc(fruns, ncap * sizeof(FontSubRun));
+					if(nb == nil)
+						break;
+					if(fruns == fruns_stack)
+						memmove(nb, fruns_stack, nfruns * sizeof(FontSubRun));
+					fruns = nb;
+					fcap = ncap;
+				}
+				fruns[nfruns].start = start;
+				fruns[nfruns].end = i;
+				fruns[nfruns].hf = cur_face;
+				nfruns++;
+				start = i;
+				cur_face = next_face;
+			}
 		}
 
-		if(next_face != cur_face) {
+		/* Visit font sub-runs in visual left-to-right order */
+		for(k = 0; k < nfruns; k++) {
+			int fk = (dir == HB_DIRECTION_RTL) ? (nfruns - 1 - k) : k;
+			int rstart = fruns[fk].start;
+			int rlen = fruns[fk].end - rstart;
 			uint ng = 0;
-			int run_len = i - start;
 			hb_glyph_info_t *info;
 			hb_glyph_position_t *pos;
 
 			hb_buffer_clear_contents(buf);
-			hb_buffer_add_utf32(buf, (const uint32_t *)(r + start),
-			                    run_len, 0, run_len);
+			hb_buffer_add_utf32(buf, (const uint32_t *)(r + rstart),
+			                    rlen, 0, rlen);
 			hb_buffer_guess_segment_properties(buf);
-			/* Keep LTR for now until BiDi is wired into libframe */
-			hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
-			hb_shape(cur_face->hb, buf, nil, 0);
+			hb_buffer_set_direction(buf, dir);
+			hb_shape(fruns[fk].hf->hb, buf, nil, 0);
 
 			info = hb_buffer_get_glyph_infos(buf, &ng);
 			pos  = hb_buffer_get_glyph_positions(buf, &ng);
-			cb(aux, cur_face, start, run_len, info, pos, ng);
-
-			start = i;
-			cur_face = next_face;
+			cb(aux, fruns[fk].hf, rstart, rlen, dir, info, pos, ng);
 		}
+
+		if(fruns != fruns_stack)
+			free(fruns);
 	}
+
 	hb_buffer_destroy(buf);
+	if(druns != druns_stack)
+		free(druns);
+	if(cls != cls_stack)
+		free(cls);
 }
 
 int
@@ -307,6 +466,7 @@ hb_font_supported(Font *f)
 		return 0;
 	return fontpipe_lookup(f->name, &px, &aa) >= 0;
 }
+
 /* --- Drawing --- */
 typedef struct DrawCtx DrawCtx;
 struct DrawCtx {
@@ -326,18 +486,19 @@ struct DrawCtx {
 
 static void
 draw_cb(void *aux, HbFace *hf, int run_start, int run_len,
+        hb_direction_t dir,
         hb_glyph_info_t *info, hb_glyph_position_t *pos, uint ng)
 {
 	DrawCtx *c = aux;
 	uint i;
-	USED(run_start); USED(run_len);
+	USED(run_start); USED(run_len); USED(dir);
 
 	for(i = 0; i < ng; i++) {
 		GlyphEnt *g = get_glyph(c->dst->display, hf, info[i].codepoint, c->aa);
 		if(g != nil && g->bw > 0 && g->bh > 0 && g_atlas != nil) {
 			int gx = c->origin.x + ((c->pen_x + pos[i].x_offset + 32) >> 6) + g->left;
 			int gy = c->origin.y + c->f->ascent
-			         - ((c->pen_y + pos[i].y_offset + 32) >> 6) - g->top;
+			       - ((c->pen_y + pos[i].y_offset + 32) >> 6) - g->top;
 			Rectangle r = Rect(gx, gy, gx + g->bw, gy + g->bh);
 			Point mp = Pt(g->ax, g->ay);
 			Point sp = c->sp;
@@ -363,9 +524,9 @@ draw_cb(void *aux, HbFace *hf, int run_start, int run_len,
 }
 
 Point
-hb_drawrunes(Image *dst, Point pt, Image *src, Point sp,
-             Font *f, const Rune *r, int nr,
-             Image *bg, Point bgp, Drawop op)
+hb_drawrunes_dir(Image *dst, Point pt, Image *src, Point sp,
+                 Font *f, const Rune *r, int nr,
+                 Image *bg, Point bgp, Drawop op, int base_rtl)
 {
 	DrawCtx ctx;
 	int xidx, pxsize, aa, w;
@@ -375,7 +536,7 @@ hb_drawrunes(Image *dst, Point pt, Image *src, Point sp,
 		return pt;
 
 	if(bg != nil) {
-		w = hb_runeswidth(f, r, nr);
+		w = hb_runeswidth_dir(f, r, nr, base_rtl);
 		drawop(dst, Rect(pt.x, pt.y, pt.x + w, pt.y + f->height), bg, nil, bgp, op);
 	}
 
@@ -388,8 +549,16 @@ hb_drawrunes(Image *dst, Point pt, Image *src, Point sp,
 	ctx.aa     = aa;
 	ctx.op     = op;
 
-	shape_runs(f, r, nr, draw_cb, &ctx);
+	shape_runs_dir(f, r, nr, base_rtl, draw_cb, &ctx);
 	return Pt(pt.x + ((ctx.pen_x + 32) >> 6), pt.y);
+}
+
+Point
+hb_drawrunes(Image *dst, Point pt, Image *src, Point sp,
+             Font *f, const Rune *r, int nr,
+             Image *bg, Point bgp, Drawop op)
+{
+	return hb_drawrunes_dir(dst, pt, src, sp, f, r, nr, bg, bgp, op, 0);
 }
 
 /* --- Measurement, Hit-Testing & Line-Fit --- */
@@ -405,27 +574,35 @@ struct MeasCtx {
 
 static void
 width_cb(void *aux, HbFace *hf, int run_start, int run_len,
+         hb_direction_t dir,
          hb_glyph_info_t *info, hb_glyph_position_t *pos, uint ng)
 {
 	MeasCtx *m = aux;
 	uint i;
-	USED(hf); USED(run_start); USED(run_len); USED(info);
+	USED(hf); USED(run_start); USED(run_len); USED(dir); USED(info);
 
 	for(i = 0; i < ng; i++)
 		m->pen_x += pos[i].x_advance;
 }
 
 int
-hb_runeswidth(Font *f, const Rune *r, int nr)
+hb_runeswidth_dir(Font *f, const Rune *r, int nr, int base_rtl)
 {
 	MeasCtx m;
 	memset(&m, 0, sizeof(m));
-	shape_runs(f, r, nr, width_cb, &m);
+	shape_runs_dir(f, r, nr, base_rtl, width_cb, &m);
 	return (m.pen_x + 32) >> 6;
+}
+
+int
+hb_runeswidth(Font *f, const Rune *r, int nr)
+{
+	return hb_runeswidth_dir(f, r, nr, 0);
 }
 
 static void
 x_at_char_cb(void *aux, HbFace *hf, int run_start, int run_len,
+             hb_direction_t dir,
              hb_glyph_info_t *info, hb_glyph_position_t *pos, uint ng)
 {
 	MeasCtx *m = aux;
@@ -440,41 +617,54 @@ x_at_char_cb(void *aux, HbFace *hf, int run_start, int run_len,
 		for(j = i; j < ng && info[j].cluster == info[i].cluster; j++)
 			c_adv26 += pos[j].x_advance;
 
-		c_end = (j < ng) ? (run_start + (int)info[j].cluster)
-		                 : (run_start + run_len);
+		if(dir == HB_DIRECTION_RTL) {
+			c_end = (i > 0) ? (run_start + (int)info[i - 1].cluster)
+			                : (run_start + run_len);
+		} else {
+			c_end = (j < ng) ? (run_start + (int)info[j].cluster)
+			                 : (run_start + run_len);
+		}
 		x0 = (m->pen_x + 32) >> 6;
 		x1 = (m->pen_x + c_adv26 + 32) >> 6;
 
-		if(!m->found) {
-			if(m->target_char <= c_start) {
-				m->out_x = x0;
-				m->found = 1;
-			} else if(m->target_char < c_end) {
-				/* Caret falls inside a multi-rune cluster (e.g. ligature). */
-				int cl_runes = c_end - c_start;
-				int sub = m->target_char - c_start;
-				m->out_x = x0 + ((x1 - x0) * sub) / cl_runes;
-				m->found = 1;
-			}
+		if(!m->found && m->target_char >= c_start && m->target_char < c_end) {
+			int cl_runes = c_end - c_start;
+			int sub = m->target_char - c_start;
+			if(dir == HB_DIRECTION_RTL)
+				m->out_x = (sub == 0) ? x1 : (x1 - ((x1 - x0) * sub) / cl_runes);
+			else
+				m->out_x = (sub == 0) ? x0 : (x0 + ((x1 - x0) * sub) / cl_runes);
+			m->found = 1;
 		}
 		m->pen_x += c_adv26;
 	}
 }
 
 int
-hb_x_at_charoffset(Font *f, const Rune *r, int nr, int char_idx)
+hb_x_at_charoffset_dir(Font *f, const Rune *r, int nr, int char_idx, int base_rtl)
 {
 	MeasCtx m;
-	if(char_idx <= 0 || nr <= 0)
+	if(nr <= 0)
 		return 0;
+	if(char_idx <= 0)
+		return base_rtl ? hb_runeswidth_dir(f, r, nr, base_rtl) : 0;
+	if(char_idx >= nr)
+		return base_rtl ? 0 : hb_runeswidth_dir(f, r, nr, base_rtl);
 	memset(&m, 0, sizeof(m));
 	m.target_char = char_idx;
-	shape_runs(f, r, nr, x_at_char_cb, &m);
-	return m.found ? m.out_x : ((m.pen_x + 32) >> 6);
+	shape_runs_dir(f, r, nr, base_rtl, x_at_char_cb, &m);
+	return m.found ? m.out_x : (base_rtl ? 0 : ((m.pen_x + 32) >> 6));
+}
+
+int
+hb_x_at_charoffset(Font *f, const Rune *r, int nr, int char_idx)
+{
+	return hb_x_at_charoffset_dir(f, r, nr, char_idx, 0);
 }
 
 static void
 char_at_x_cb(void *aux, HbFace *hf, int run_start, int run_len,
+             hb_direction_t dir,
              hb_glyph_info_t *info, hb_glyph_position_t *pos, uint ng)
 {
 	MeasCtx *m = aux;
@@ -489,15 +679,21 @@ char_at_x_cb(void *aux, HbFace *hf, int run_start, int run_len,
 		for(j = i; j < ng && info[j].cluster == info[i].cluster; j++)
 			c_adv26 += pos[j].x_advance;
 
-		c_end = (j < ng) ? (run_start + (int)info[j].cluster)
-		                 : (run_start + run_len);
+		if(dir == HB_DIRECTION_RTL) {
+			c_end = (i > 0) ? (run_start + (int)info[i - 1].cluster)
+			                : (run_start + run_len);
+		} else {
+			c_end = (j < ng) ? (run_start + (int)info[j].cluster)
+			                 : (run_start + run_len);
+		}
 		x0 = (m->pen_x + 32) >> 6;
 		x1 = (m->pen_x + c_adv26 + 32) >> 6;
 
 		if(!m->found && x1 > m->target_x) {
 			int cl_runes = c_end - c_start;
 			int c_adv = x1 - x0;
-			int dx = m->target_x - x0;
+			int dx = (dir == HB_DIRECTION_RTL) ? (x1 - 1 - m->target_x)
+			                                   : (m->target_x - x0);
 			if(dx < 0)
 				dx = 0;
 			if(cl_runes > 1 && c_adv > 0) {
@@ -515,25 +711,34 @@ char_at_x_cb(void *aux, HbFace *hf, int run_start, int run_len,
 }
 
 int
-hb_charoffset_at_x(Font *f, const Rune *r, int nr, int target_x)
+hb_charoffset_at_x_dir(Font *f, const Rune *r, int nr, int target_x, int base_rtl)
 {
 	MeasCtx m;
-	if(target_x <= 0 || nr <= 0)
+	if(nr <= 0)
 		return 0;
+	if(target_x <= 0)
+		return base_rtl ? nr : 0;
 	memset(&m, 0, sizeof(m));
 	m.target_x = target_x;
-	m.out_char = nr;
-	shape_runs(f, r, nr, char_at_x_cb, &m);
+	m.out_char = base_rtl ? 0 : nr;
+	shape_runs_dir(f, r, nr, base_rtl, char_at_x_cb, &m);
 	return m.out_char;
+}
+
+int
+hb_charoffset_at_x(Font *f, const Rune *r, int nr, int target_x)
+{
+	return hb_charoffset_at_x_dir(f, r, nr, target_x, 0);
 }
 
 static void
 fit_cb(void *aux, HbFace *hf, int run_start, int run_len,
+       hb_direction_t dir,
        hb_glyph_info_t *info, hb_glyph_position_t *pos, uint ng)
 {
 	MeasCtx *m = aux;
 	uint i, j;
-	USED(hf);
+	USED(hf); USED(dir);
 
 	if(m->found)
 		return;
@@ -566,7 +771,7 @@ hb_fitrunes_once(Font *f, const Rune *r, int nr, int maxw)
 	memset(&m, 0, sizeof(m));
 	m.target_x = maxw;
 	m.out_char = 0;
-	shape_runs(f, r, nr, fit_cb, &m);
+	shape_runs_dir(f, r, nr, 0, fit_cb, &m);
 	return m.out_char;
 }
 
@@ -577,10 +782,6 @@ hb_fitrunes(Font *f, const Rune *r, int nr, int maxw)
 
 	n = hb_fitrunes_once(f, r, nr, maxw);
 	if(n < nr) {
-		/*
-		 * Negative kerning on the final included glyph can make the prefix
-		 * wider once split into its own box; re-fit until standalone width fits.
-		 */
 		while(n > 0 && hb_runeswidth(f, r, n) > maxw)
 			n = hb_fitrunes_once(f, r, n, maxw);
 	}
@@ -611,8 +812,8 @@ utf8_to_runes(const char *s, Rune *stackbuf, int stackcap, int *out_nr)
 }
 
 void
-fontdrawclip(Image *dst, Point pt, Image *src, Point sp,
-             Font *f, const char *s, int clip_x0, int clip_x1)
+fontdrawclip_dir(Image *dst, Point pt, Image *src, Point sp,
+                 Font *f, const char *s, int clip_x0, int clip_x1, int base_rtl)
 {
 	Rune stack[256], *rbuf;
 	DrawCtx ctx;
@@ -640,48 +841,67 @@ fontdrawclip(Image *dst, Point pt, Image *src, Point sp,
 	ctx.clip_x0 = clip_x0;
 	ctx.clip_x1 = clip_x1;
 
-	shape_runs(f, rbuf, nr, draw_cb, &ctx);
+	shape_runs_dir(f, rbuf, nr, base_rtl, draw_cb, &ctx);
 	if(rbuf != stack)
 		free(rbuf);
 }
 
+void
+fontdrawclip(Image *dst, Point pt, Image *src, Point sp,
+             Font *f, const char *s, int clip_x0, int clip_x1)
+{
+	fontdrawclip_dir(dst, pt, src, sp, f, s, clip_x0, clip_x1, 0);
+}
+
 int
-fontxofchar(Font *f, const char *s, int target_rune)
+fontxofchar_dir(Font *f, const char *s, int target_rune, int base_rtl)
 {
 	Rune stack[256], *rbuf;
 	int nr, x;
 
-	if(target_rune <= 0 || s == nil || s[0] == '\0')
+	if(s == nil || s[0] == '\0')
 		return 0;
-	if(!hb_font_supported(f))
-		return stringnwidth(f, (char *)s, target_rune);
+	if(!hb_font_supported(f)) {
+		int tot = stringwidth(f, (char *)s);
+		int w = (target_rune <= 0) ? 0 : stringnwidth(f, (char *)s, target_rune);
+		return base_rtl ? (tot - w) : w;
+	}
 
 	rbuf = utf8_to_runes(s, stack, nelem(stack), &nr);
 	if(rbuf == nil)
 		return 0;
-	x = hb_x_at_charoffset(f, rbuf, nr, target_rune);
+	x = hb_x_at_charoffset_dir(f, rbuf, nr, target_rune, base_rtl);
 	if(rbuf != stack)
 		free(rbuf);
 	return x;
 }
 
 int
-fontcharofx(Font *f, const char *s, int xtarget)
+fontxofchar(Font *f, const char *s, int target_rune)
+{
+	return fontxofchar_dir(f, s, target_rune, 0);
+}
+
+int
+fontcharofx_dir(Font *f, const char *s, int xtarget, int base_rtl)
 {
 	Rune stack[256], *rbuf;
 	int nr, idx;
 
-	if(xtarget <= 0 || s == nil || s[0] == '\0')
+	if(s == nil || s[0] == '\0')
 		return 0;
 	if(!hb_font_supported(f)) {
 		const char *p = s;
 		Rune r;
 		int x = 0;
+		int target = base_rtl ? (stringwidth(f, (char *)s) - xtarget) : xtarget;
+		if(target <= 0)
+			return 0;
 		idx = 0;
 		while(*p) {
 			int l = chartorune(&r, p);
 			x += stringnwidth(f, (char *)p, 1);
-			if(x > xtarget)
+			if(x > target)
 				break;
 			p += l;
 			idx++;
@@ -692,10 +912,16 @@ fontcharofx(Font *f, const char *s, int xtarget)
 	rbuf = utf8_to_runes(s, stack, nelem(stack), &nr);
 	if(rbuf == nil)
 		return 0;
-	idx = hb_charoffset_at_x(f, rbuf, nr, xtarget);
+	idx = hb_charoffset_at_x_dir(f, rbuf, nr, xtarget, base_rtl);
 	if(rbuf != stack)
 		free(rbuf);
 	return idx;
+}
+
+int
+fontcharofx(Font *f, const char *s, int xtarget)
+{
+	return fontcharofx_dir(f, s, xtarget, 0);
 }
 
 int
