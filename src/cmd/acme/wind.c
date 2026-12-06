@@ -488,6 +488,9 @@ winsettag1(Window *w)
 	static Rune Lput[] = { ' ', 'P', 'u', 't', 0 };
 	static Rune Llook[] = { ' ', 'L', 'o', 'o', 'k', ' ', 0 };
 	static Rune Lpipe[] = { ' ', '|', 0 };
+	static Rune Lnoscroll[] = { ' ', 'N', 'o',
+		's', 'c', 'r', 'o', 'l', 'l', 0 };
+	static Rune Lscroll[]   = { ' ', 'S', 'c', 'r', 'o', 'l', 'l', 0 };
 
 	/* there are races that get us here with stuff in the tag cache, so we take extra care to sync it */
 	if(w->tag.ncache!=0 || w->tag.file->mod)
@@ -528,6 +531,15 @@ winsettag1(Window *w)
 	if(w->isdir){
 		runemove(new+i, Lget, 4);
 		i += 4;
+	}
+	if(w->ptyfd >= 0){
+		if(w->ptyscroll){
+			runemove(new+i, Lnoscroll, 9);
+			i += 9;
+		}else{
+			runemove(new+i, Lscroll, 7);
+			i += 7;
+		}
 	}
 	runemove(new+i, Lpipe, 2);
 	i += 2;

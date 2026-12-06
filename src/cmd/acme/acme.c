@@ -81,6 +81,7 @@ help(void)
 	"	-l file		restore the session saved in file by Dump\n"
 	"	-m mtpt		mount point for acme's file system\n"
 	"	-r		swap mouse scroll buttons\n"
+	"	-S		disable autoscroll in Win windows by default\n"
 	"	-W size		window size/position: WIDTHxHEIGHT or WIDTHxHEIGHT@X,Y\n"
 	"	-D		libthread debugging\n"
 	"	--fonts		list the names of all installed fonts and exit\n"
@@ -203,12 +204,15 @@ threadmain(int argc, char *argv[])
 		if(winsize == nil)
 			goto Usage;
 		break;
+	case 'S':
+		globalptyscroll = FALSE;
+		break;
 	default:
 	Usage:
 #if defined(_WIN32) && !defined(__CYGWIN__)
 		winattachconsole();
 #endif
-		fprint(2, "usage: acme [-abrD] [-c ncol] [-f font] [-F font] [-l loadfile] [-m mtpt] [-W winsize] [--fonts] [file ...]\n");
+		fprint(2, "usage: acme [-abrDS] [-c ncol] [-f font] [-F font] [-l loadfile] [-m mtpt] [-W winsize] [--fonts] [file ...]\n");
 		fprint(2, "run 'acme --help' for details\n");
 		threadexitsall("usage");
 	}ARGEND
