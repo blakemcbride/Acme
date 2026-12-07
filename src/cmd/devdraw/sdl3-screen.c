@@ -84,6 +84,8 @@ static int kbuttons;
 enum { KShift = 1, KCtrl = 2, KAlt = 4 };
 static int kstate;
 static int altdown;
+static Uint64 focusgainedns;
+enum { Focusaltns = 100*1000*1000 }; /* ignore Alt synthesized on focus gain */
 
 static SDL_Keymod
 kstatetomod(void)
@@ -469,6 +471,7 @@ enum { Nsdlbut = 8, Debouncens = 40*1000*1000 };
 static int sdlbutmap[Nsdlbut];
 static Uint64 sdlbutup[Nsdlbut];
 static int debugmouse;
+static int debugkbd;
 
 /*
  * Main SDL event loop. Runs on the graphics thread.
@@ -481,6 +484,9 @@ sdlloop(void)
 	int c, shift;
 
 	debugmouse = getenv("ACME_DEBUG_MOUSE") != nil;
+	debugkbd = getenv("ACME_DEBUG_KBD") != nil;
+
+
 	sdllock();
 	for(;;) {
 		sdlunlock();
@@ -507,7 +513,8 @@ sdlloop(void)
 		if(ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
 		|| ev.type == SDL_EVENT_WINDOW_RESIZED
 		|| ev.type == SDL_EVENT_WINDOW_EXPOSED
-		|| ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+		|| ev.type == SDL_EVENT_WINDOW_FOCUS_LOST
+		|| ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
 			w = findsdlwin(ev.window.windowID);
 		} else if(ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
 			w = findsdlwin(ev.key.windowID);
@@ -587,6 +594,7 @@ sdlloop(void)
 					b = 4;
 			}
 			altdown = 0;
+			gfx_abortcompose(w->client);
 			sdlbutmap[sb] = b;
 			buttons |= b;
 			mousex = (int)ev.button.x;
@@ -646,6 +654,10 @@ sdlloop(void)
 			break;
 
 		case SDL_EVENT_KEY_DOWN: {
+			if(debugkbd)
+			    fprint(2, "kbd: ALT_DOWN t=%llud repeat=%d fg=%llud altdown=%d\n",
+			        (uvlong)ev.key.timestamp, ev.key.repeat, (uvlong)focusgainedns, altdown);
+
 			SDL_Keymod mod;
 
 			/* Track modifiers ourselves; see the comment on kstate. */
@@ -653,7 +665,9 @@ sdlloop(void)
 			case SDLK_LALT:
 			case SDLK_RALT:
 				kstate |= KAlt;
-				altdown = 1;
+				if(!ev.key.repeat
+				&& (focusgainedns == 0 || ev.key.timestamp >= focusgainedns + Focusaltns))
+					altdown = 1;
 				break;
 			case SDLK_LCTRL:
 			case SDLK_RCTRL:
@@ -730,6 +744,10 @@ sdlloop(void)
 		}
 
 		case SDL_EVENT_KEY_UP: {
+			if(debugkbd)
+			    fprint(2, "kbd: ALT_UP t=%llud altdown=%d (sending Kalt=%d)\n",
+			        (uvlong)ev.key.timestamp, altdown, altdown);
+
 			SDL_Keymod mod;
 
 			switch(ev.key.key) {
@@ -739,7 +757,9 @@ sdlloop(void)
 				/* Alt release = Kalt if no other key was pressed */
 				if(altdown) {
 					altdown = 0;
-					gfx_keystroke(w->client, Kalt);
+                                       SDL_PumpEvents();
+                                       if(!SDL_HasEvent(SDL_EVENT_WINDOW_FOCUS_LOST))
+						gfx_keystroke(w->client, Kalt);
 				}
 				break;
 			case SDLK_LCTRL:
@@ -801,12 +821,22 @@ sdlloop(void)
 			break;
 		}
 
+		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			if(debugkbd)
+				fprint(2, "kbd: FOCUS_GAINED t=%llud\n", (uvlong)ev.window.timestamp);
+			focusgainedns = ev.window.timestamp;
+			altdown = 0;
+			gfx_abortcompose(w->client);
+			break;
+
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			/*
 			 * Clear modifier state on focus loss so we don't
 			 * get stuck keys (e.g. Alt-Tab).  Key-ups for keys
 			 * held when the focus left are delivered elsewhere.
 			 */
+			if(debugkbd)
+				fprint(2, "kbd: FOCUS_LOST t=%llud\n", (uvlong)ev.window.timestamp);
 			kstate = 0;
 			kbuttons = 0;
 			altdown = 0;
