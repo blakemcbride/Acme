@@ -22,6 +22,8 @@ _frcanfit(Frame *f, Point pt, Frbox *b)
 #ifdef HAVE_HARFBUZZ
 	if(hb_font_supported(f->font)){
 		nr = fontfitrunes(f->font, (char*)b->ptr, left);
+		if(nr >= b->nrune && b->nrune > 0)
+			nr = b->nrune - 1;
 		if(nr == 0 && pt.x == f->r.min.x && b->nrune > 0)
 			return 1;
 		return nr;

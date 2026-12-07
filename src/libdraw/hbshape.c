@@ -737,28 +737,49 @@ fit_cb(void *aux, HbFace *hf, int run_start, int run_len,
        hb_glyph_info_t *info, hb_glyph_position_t *pos, uint ng)
 {
 	MeasCtx *m = aux;
-	uint i, j;
-	USED(hf); USED(dir);
+	USED(hf);
 
-	if(m->found)
+	if(m->found || ng == 0)
 		return;
 
-	for(i = 0; i < ng; i = j) {
-		int c_adv26 = 0;
-		int c_end, x1;
+	if(dir == HB_DIRECTION_RTL) {
+		int i, j;
+		for(i = (int)ng - 1; i >= 0; i = j) {
+			int c_adv26 = 0;
+			int c_end, x1;
 
-		for(j = i; j < ng && info[j].cluster == info[i].cluster; j++)
-			c_adv26 += pos[j].x_advance;
+			for(j = i; j >= 0 && info[j].cluster == info[i].cluster; j--)
+				c_adv26 += pos[j].x_advance;
 
-		c_end = (j < ng) ? (run_start + (int)info[j].cluster)
-		                 : (run_start + run_len);
-		x1 = (m->pen_x + c_adv26 + 32) >> 6;
-		if(x1 > m->target_x) {
-			m->found = 1;
-			return;
+			c_end = (j >= 0) ? (run_start + (int)info[j].cluster)
+			                 : (run_start + run_len);
+			x1 = (m->pen_x + c_adv26 + 32) >> 6;
+			if(x1 > m->target_x) {
+				m->found = 1;
+				return;
+			}
+			m->pen_x += c_adv26;
+			m->out_char = c_end;
 		}
-		m->pen_x += c_adv26;
-		m->out_char = c_end;
+	} else {
+		uint i, j;
+		for(i = 0; i < ng; i = j) {
+			int c_adv26 = 0;
+			int c_end, x1;
+
+			for(j = i; j < ng && info[j].cluster == info[i].cluster; j++)
+				c_adv26 += pos[j].x_advance;
+
+			c_end = (j < ng) ? (run_start + (int)info[j].cluster)
+			                 : (run_start + run_len);
+			x1 = (m->pen_x + c_adv26 + 32) >> 6;
+			if(x1 > m->target_x) {
+				m->found = 1;
+				return;
+			}
+			m->pen_x += c_adv26;
+			m->out_char = c_end;
+		}
 	}
 }
 
@@ -781,9 +802,9 @@ hb_fitrunes(Font *f, const Rune *r, int nr, int maxw)
 	int n;
 
 	n = hb_fitrunes_once(f, r, nr, maxw);
-	if(n < nr) {
-		while(n > 0 && hb_runeswidth(f, r, n) > maxw)
-			n = hb_fitrunes_once(f, r, n, maxw);
+	while(n > 0 && hb_runeswidth(f, r, n) > maxw) {
+		int next = hb_fitrunes_once(f, r, n, maxw);
+		n = (next < n) ? next : (n - 1);
 	}
 	return n;
 }
