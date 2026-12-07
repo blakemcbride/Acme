@@ -73,8 +73,33 @@ struct Sdlwin
 static Sdlwin *windows;
 static QLock sdllk;
 static int kbuttons;
-static int kstate;	/* modifier state: bit 0=shift, 1=ctrl, 2=alt */
+/*
+ * Modifier state we track ourselves from KEY_DOWN/KEY_UP events:
+ * bit 0=shift, 1=ctrl, 2=alt.  Must not consult SDL_GetModState() or
+ * ev.key.mod for mouse mapping: on Alt-Tab the key-up is delivered
+ * to whichever window took the focus, never to us, so SDL's state
+ * stays stale and the next click here would look like Alt-click
+ * (button 3).  Cleared on focus loss, like the X11 backend's kstate.
+ */
+enum { KShift = 1, KCtrl = 2, KAlt = 4 };
+static int kstate;
 static int altdown;
+static Uint64 focusgainedns;
+enum { Focusaltns = 100*1000*1000 }; /* ignore Alt synthesized on focus gain */
+
+static SDL_Keymod
+kstatetomod(void)
+{
+	SDL_Keymod mod = 0;
+
+	if(kstate & KShift)
+		mod |= SDL_KMOD_SHIFT;
+	if(kstate & KCtrl)
+		mod |= SDL_KMOD_CTRL;
+	if(kstate & KAlt)
+		mod |= SDL_KMOD_ALT;
+	return mod;
+}
 static Uint32 flushevent;	/* custom SDL event type for cross-thread flush */
 static Uint32 resizeevent;	/* custom SDL event for cross-thread resize */
 static Uint32 attachevent;	/* custom SDL event for cross-thread attach */
@@ -446,6 +471,7 @@ enum { Nsdlbut = 8, Debouncens = 40*1000*1000 };
 static int sdlbutmap[Nsdlbut];
 static Uint64 sdlbutup[Nsdlbut];
 static int debugmouse;
+static int debugkbd;
 
 /*
  * Main SDL event loop. Runs on the graphics thread.
@@ -458,6 +484,9 @@ sdlloop(void)
 	int c, shift;
 
 	debugmouse = getenv("ACME_DEBUG_MOUSE") != nil;
+	debugkbd = getenv("ACME_DEBUG_KBD") != nil;
+
+
 	sdllock();
 	for(;;) {
 		sdlunlock();
@@ -484,7 +513,8 @@ sdlloop(void)
 		if(ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
 		|| ev.type == SDL_EVENT_WINDOW_RESIZED
 		|| ev.type == SDL_EVENT_WINDOW_EXPOSED
-		|| ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+		|| ev.type == SDL_EVENT_WINDOW_FOCUS_LOST
+		|| ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
 			w = findsdlwin(ev.window.windowID);
 		} else if(ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
 			w = findsdlwin(ev.key.windowID);
@@ -513,7 +543,9 @@ sdlloop(void)
 			break;
 
 		case SDL_EVENT_WINDOW_EXPOSED:
+			qlock(&drawlk);
 			_sdlflush(w, w->screenr);
+			qunlock(&drawlk);
 			break;
 
 		case SDL_EVENT_WINDOW_RESIZED: {
@@ -556,20 +588,20 @@ sdlloop(void)
 			}
 			/* Ctrl-click = button 2, Alt-click = button 3 */
 			if(b == 1) {
-				SDL_Keymod mod = SDL_GetModState();
-				if(mod & SDL_KMOD_CTRL)
+				if(kstate & KCtrl)
 					b = 2;
-				else if(mod & SDL_KMOD_ALT)
+				else if(kstate & KAlt)
 					b = 4;
 			}
 			altdown = 0;
+			gfx_abortcompose(w->client);
 			sdlbutmap[sb] = b;
 			buttons |= b;
 			mousex = (int)ev.button.x;
 			mousey = (int)ev.button.y;
 			mousems = (uint)(ev.button.timestamp / 1000000);
 			shift = 0;
-			if(SDL_GetModState() & SDL_KMOD_SHIFT)
+			if(kstate & KShift)
 				shift = 5;
 			gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
 			break;
@@ -593,7 +625,7 @@ sdlloop(void)
 			mousey = (int)ev.button.y;
 			mousems = (uint)(ev.button.timestamp / 1000000);
 			shift = 0;
-			if(SDL_GetModState() & SDL_KMOD_SHIFT)
+			if(kstate & KShift)
 				shift = 5;
 			gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
 			break;
@@ -604,7 +636,7 @@ sdlloop(void)
 			mousey = (int)ev.motion.y;
 			mousems = (uint)(ev.motion.timestamp / 1000000);
 			shift = 0;
-			if(SDL_GetModState() & SDL_KMOD_SHIFT)
+			if(kstate & KShift)
 				shift = 5;
 			gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
 			break;
@@ -614,7 +646,7 @@ sdlloop(void)
 			if(ev.wheel.y != 0) {
 				int b = ev.wheel.y > 0 ? 8 : 16;
 				shift = 0;
-				if(SDL_GetModState() & SDL_KMOD_SHIFT)
+				if(kstate & KShift)
 					shift = 5;
 				gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons|b)<<shift, mousems);
 				gfx_mousetrack(w->client, mousex, mousey, (buttons|kbuttons)<<shift, mousems);
@@ -622,18 +654,36 @@ sdlloop(void)
 			break;
 
 		case SDL_EVENT_KEY_DOWN: {
-			SDL_Keymod mod = ev.key.mod;
+			if(debugkbd)
+			    fprint(2, "kbd: ALT_DOWN t=%llud repeat=%d fg=%llud altdown=%d\n",
+			        (uvlong)ev.key.timestamp, ev.key.repeat, (uvlong)focusgainedns, altdown);
 
-			/* Handle Alt tap for Kalt */
+			SDL_Keymod mod;
+
+			/* Track modifiers ourselves; see the comment on kstate. */
 			switch(ev.key.key) {
 			case SDLK_LALT:
 			case SDLK_RALT:
-				altdown = 1;
+				kstate |= KAlt;
+				if(!ev.key.repeat
+				&& (focusgainedns == 0 || ev.key.timestamp >= focusgainedns + Focusaltns))
+					altdown = 1;
+				break;
+			case SDLK_LCTRL:
+			case SDLK_RCTRL:
+				kstate |= KCtrl;
+				altdown = 0;
+				break;
+			case SDLK_LSHIFT:
+			case SDLK_RSHIFT:
+				kstate |= KShift;
+				altdown = 0;
 				break;
 			default:
 				altdown = 0;
 				break;
 			}
+			mod = kstatetomod();
 
 			/* F11 = fullscreen toggle */
 			if(ev.key.key == SDLK_F11) {
@@ -694,13 +744,34 @@ sdlloop(void)
 		}
 
 		case SDL_EVENT_KEY_UP: {
-			SDL_Keymod mod = ev.key.mod;
+			if(debugkbd)
+			    fprint(2, "kbd: ALT_UP t=%llud altdown=%d (sending Kalt=%d)\n",
+			        (uvlong)ev.key.timestamp, altdown, altdown);
 
-			/* Alt release = Kalt if no other key was pressed */
-			if((ev.key.key == SDLK_LALT || ev.key.key == SDLK_RALT) && altdown) {
-				altdown = 0;
-				gfx_keystroke(w->client, Kalt);
+			SDL_Keymod mod;
+
+			switch(ev.key.key) {
+			case SDLK_LALT:
+			case SDLK_RALT:
+				kstate &= ~KAlt;
+				/* Alt release = Kalt if no other key was pressed */
+				if(altdown) {
+					altdown = 0;
+                                       SDL_PumpEvents();
+                                       if(!SDL_HasEvent(SDL_EVENT_WINDOW_FOCUS_LOST))
+						gfx_keystroke(w->client, Kalt);
+				}
+				break;
+			case SDLK_LCTRL:
+			case SDLK_RCTRL:
+				kstate &= ~KCtrl;
+				break;
+			case SDLK_LSHIFT:
+			case SDLK_RSHIFT:
+				kstate &= ~KShift;
+				break;
 			}
+			mod = kstatetomod();
 
 			/* Update modifier-based mouse buttons (skip for navigation keys) */
 			if(ev.key.key != SDLK_UP && ev.key.key != SDLK_DOWN
@@ -738,7 +809,7 @@ sdlloop(void)
 			Rune r;
 
 			/* Skip if ctrl is held — our key handler deals with that */
-			if(SDL_GetModState() & SDL_KMOD_CTRL)
+			if(kstate & KCtrl)
 				break;
 
 			altdown = 0;
@@ -750,15 +821,37 @@ sdlloop(void)
 			break;
 		}
 
+		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			if(debugkbd)
+				fprint(2, "kbd: FOCUS_GAINED t=%llud\n", (uvlong)ev.window.timestamp);
+			focusgainedns = ev.window.timestamp;
+			altdown = 0;
+			gfx_abortcompose(w->client);
+			break;
+
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			/*
 			 * Clear modifier state on focus loss so we don't
-			 * get stuck keys (e.g. Alt-Tab).
+			 * get stuck keys (e.g. Alt-Tab).  Key-ups for keys
+			 * held when the focus left are delivered elsewhere.
 			 */
+			if(debugkbd)
+				fprint(2, "kbd: FOCUS_LOST t=%llud\n", (uvlong)ev.window.timestamp);
 			kstate = 0;
 			kbuttons = 0;
 			altdown = 0;
 			gfx_abortcompose(w->client);
+			/*
+			 * A button held when the focus left may never see
+			 * its release; drop it so acme does not think a
+			 * drag is still in progress and the next click is
+			 * not discarded as a duplicate press.
+			 */
+			if(buttons){
+				memset(sdlbutmap, 0, sizeof sdlbutmap);
+				buttons = 0;
+				gfx_mousetrack(w->client, mousex, mousey, 0, mousems);
+			}
 			break;
 
 		default:
@@ -778,7 +871,22 @@ sdlloop(void)
 
 				if(fc != nil) {
 					fw = (Sdlwin*)fc->view;
+					/*
+					 * _sdlflush reads the screen memimage,
+					 * which drawlk protects: the RPC thread
+					 * may be mid-way through a batch of draw
+					 * ops into it.  Serialize the upload
+					 * against op execution, like the macOS
+					 * backend does for its display refresh;
+					 * otherwise the present can capture a
+					 * frame between a window's background
+					 * clear and its text redraw, and the
+					 * line being edited blinks out while
+					 * typing.
+					 */
+					qlock(&drawlk);
 					_sdlflush(fw, fr);
+					qunlock(&drawlk);
 				}
 			} else if(ev.type == resizeevent) {
 				qlock(&resizelk);
@@ -919,7 +1027,8 @@ install_gfx_mainloop_hook(void)
 }
 
 /*
- * Internal flush — must be called with sdllk held.
+ * Internal flush — must be called with sdllk held, and with drawlk
+ * held: it reads the screen memimage, which drawlk protects.
  */
 static void
 _sdlflush(Sdlwin *w, Rectangle r)
@@ -1237,8 +1346,10 @@ rpc_shutdown(void)
 }
 
 /*
- * No draw lock needed — all drawing is in software memdraw,
- * same as the macOS backend.
+ * No draw lock needed for the RPC thread's drawing — all drawing is
+ * in software memdraw.  The reverse direction matters: reads of the
+ * memimage for display (_sdlflush) take drawlk, as the macOS backend
+ * does in its display refresh.
  */
 void
 rpc_gfxdrawlock(void)

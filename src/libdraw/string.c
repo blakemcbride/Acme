@@ -2,6 +2,10 @@
 #include <libc.h>
 #include <draw.h>
 
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
+
 enum
 {
 	Max = 100
@@ -66,6 +70,37 @@ _string(Image *dst, Point pt, Image *src, Point sp, Font *f, char *s, Rune *r, i
 	Rune **rptr;
 	Font *def;
 	Subfont *sf;
+
+#ifdef HAVE_HARFBUZZ
+	if(hb_font_supported(f)) {
+		if (len <= 0)
+			return pt;
+		Rune stackbuf[256], *rbuf = r;
+		int nr = 0;
+
+		if(r != nil) {
+			while(nr < len && r[nr] != 0)
+				nr++;
+		} else if(s != nil) {
+			char *p = s;
+			int cap = 256;
+			rbuf = stackbuf;
+			while(*p != '\0' && nr < len) {
+				if(nr == cap) {
+					cap *= 2;
+					rbuf = (rbuf == stackbuf)
+						? memcpy(malloc(cap * sizeof(Rune)), stackbuf, nr * sizeof(Rune))
+						: realloc(rbuf, cap * sizeof(Rune));
+				}
+				p += chartorune(&rbuf[nr++], p);
+			}
+		}
+		pt = hb_drawrunes(dst, pt, src, sp, f, rbuf, nr, bg, bgp, op);
+		if(rbuf != r && rbuf != stackbuf)
+			free(rbuf);
+		return pt;
+	}
+#endif
 
 	if(len < 0)
 		sysfatal("libdraw: _string len=%d", len);

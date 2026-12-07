@@ -117,6 +117,10 @@ frselectpaint(Frame *f, Point p0, Point p1, Image *col)
 		drawerror(f->display, "frselectpaint b==0");
 	if(p0.y == f->r.max.y)
 		return;
+	/*
+	 * LTR geometry only: the rtl paths of frinsert and frdelete
+	 * repaint whole lines (_frredrawlines) and never call this.
+	 */
 	if(n == 0)
 		draw(f->b, Rpt(p0, q1), col, nil, ZP);
 	else{

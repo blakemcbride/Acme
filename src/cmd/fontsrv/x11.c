@@ -135,6 +135,16 @@ load(XFont *f)
 	f->loaded = 1;
 }
 
+static int
+iscombining(int r)
+{
+	return (r >= 0x0300 && r <= 0x036F) ||
+		(r >= 0x1AB0 && r <= 0x1AFF) ||
+		(r >= 0x1DC0 && r <= 0x1DFF) ||
+		(r >= 0x20D0 && r <= 0x20FF) ||
+		(r >= 0xFE20 && r <= 0xFE2F);
+}
+
 Memsubfont*
 mksubfont(XFont *xf, char *name, int lo, int hi, int size, int antialias)
 {
@@ -145,8 +155,9 @@ mksubfont(XFont *xf, char *name, int lo, int hi, int size, int antialias)
 	int i;
 	Fontchar *fc0, *fc1;
 	Memsubfont *sf;
-
 	FT_Face face;
+
+	USED(name);
 
 	e = FT_New_Face(lib, xf->fontfile, xf->index, &face);
 	if(e){
@@ -193,7 +204,7 @@ mksubfont(XFont *xf, char *name, int lo, int hi, int size, int antialias)
 
 	x = 0;
 	for(i=lo; i<=hi; i++, fc1++) {
-		int k, r;
+		int k, r, gw, bleft, copybytes;
 		int advance;
 
 		memfillcolor(mc, DBlack);
@@ -206,7 +217,7 @@ mksubfont(XFont *xf, char *name, int lo, int hi, int size, int antialias)
 		if(k != 0) {
 			e = FT_Load_Glyph(face, k, FT_LOAD_RENDER|FT_LOAD_NO_AUTOHINT|(antialias ? 0:FT_LOAD_TARGET_MONO));
 		}
-		if(e || face->glyph->advance.x <= 0) {
+		if(e || face->glyph->advance.x < 0 || (face->glyph->advance.x == 0 && face->glyph->bitmap.width == 0)) {
 			fc1->width = 0;
 			fc1->left = 0;
 			if(i == 0) {
@@ -217,19 +228,54 @@ mksubfont(XFont *xf, char *name, int lo, int hi, int size, int antialias)
 		}
 
 		FT_Bitmap *bitmap = &face->glyph->bitmap;
-		uchar *base = byteaddr(mc, mc->r.min);
 		advance = (face->glyph->advance.x+32) >> 6;
+		if(iscombining(i))
+			advance = 0;
+		gw = (int)bitmap->width;
+		bleft = face->glyph->bitmap_left;
+		if(bleft < -128)
+			bleft = -128;
+		if(bleft > 127)
+			bleft = 127;
 
-		for(r=0; r < (int)bitmap->rows; r++)
-			memmove(base + r*mc->width*sizeof(u32int), bitmap->buffer + r*bitmap->pitch, bitmap->pitch);
+		if(gw > 0 && bitmap->rows > 0) {
+			if(gw + 4 > Dx(mc->r)) {
+				Memimage *newmc = allocmemimage(Rect(0, 0, gw + 16, y + 1), antialias ? GREY8 : GREY1);
+				if(newmc != nil) {
+					freememimage(mc);
+					mc = newmc;
+					memfillcolor(mc, DBlack);
+				}
+			}
+			if(x + gw + 1 > Dx(m->r)) {
+				Memimage *newm = allocmemimage(Rect(0, 0, x + gw + 256, y + 1), antialias ? GREY8 : GREY1);
+				if(newm != nil) {
+					memfillcolor(newm, DBlack);
+					memimagedraw(newm, Rect(0, 0, x, y + 1), m, m->r.min, memopaque, ZP, S);
+					freememimage(m);
+					m = newm;
+				}
+			}
 
-		memimagedraw(m, Rect(x, 0, x + advance, y), mc,
-			Pt(-face->glyph->bitmap_left, -(y - y0 - face->glyph->bitmap_top)),
-			memopaque, ZP, S);
+			uchar *base = byteaddr(mc, mc->r.min);
+			int mcstride = mc->width * sizeof(u32int);
+			copybytes = antialias ? gw : ((gw + 7) / 8);
+			if(copybytes > bitmap->pitch)
+				copybytes = bitmap->pitch;
+			if(copybytes > mcstride)
+				copybytes = mcstride;
+
+			for(r=0; r < (int)bitmap->rows && r < y; r++)
+				memmove(base + r*mcstride, bitmap->buffer + r*bitmap->pitch, copybytes);
+
+			memimagedraw(m, Rect(x, 0, x + gw, y), mc,
+				Pt(0, -(y - y0 - face->glyph->bitmap_top)),
+				memopaque, ZP, S);
+		}
 
 		fc1->width = advance;
-		fc1->left = 0;
-		x += advance;
+		fc1->left = bleft;
+		x += gw;
 	}
 	fc1->x = x;
 	FT_Done_Face(face);

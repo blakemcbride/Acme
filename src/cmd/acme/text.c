@@ -42,10 +42,14 @@ textinit(Text *t, File *f, Rectangle r, Reffont *rf, Image *cols[NCOL])
 void
 textredraw(Text *t, Rectangle r, Font *f, Image *b, int odx)
 {
-	int maxt;
+	int maxt, wasrtl;
 	Rectangle rr;
 
+	wasrtl = t->fr.rtl;
+	if(t->what == Body && t->w != nil)
+		wasrtl = t->w->rtl;
 	frinit(&t->fr, r, f, b, t->fr.cols);
+	t->fr.rtl = wasrtl;
 	rr = t->fr.r;
 	rr.min.x -= Scrollwid+Scrollgap;	/* back fill to scroll bar */
 	if(!t->fr.noredraw)
@@ -1436,8 +1440,13 @@ textselect23(Text *t, uint *q0, uint *q1, Image *high, int mask)
 		*q1 = p1+t->org;
 	}
 
-	while(mousectl->m.buttons)
-		readmouse(mousectl);
+	/* Drain queued mouse events non-blockingly; never deadlock on a dropped UP */
+	while(mousectl->m.buttons){
+		if(nbrecv(mousectl->c, &mousectl->m) <= 0){
+			mousectl->m.buttons = 0;
+			break;
+		}
+	}
 	return buts;
 }
 

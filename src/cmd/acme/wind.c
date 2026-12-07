@@ -84,12 +84,18 @@ wininit(Window *w, Window *clone, Rectangle r)
 	w->filemenu = TRUE;
 	w->maxlines = w->body.fr.maxlines;
 	w->autoindent = globalautoindent;
+	w->rtl = globalrtl;
+	w->body.fr.rtl = w->rtl;
 	if(clone){
 		w->dirty = clone->dirty;
 		w->autoindent = clone->autoindent;
+		w->rtl = clone->rtl;
+		w->body.fr.rtl = w->rtl;
 		textsetselect(&w->body, clone->body.q0, clone->body.q1);
 		winsettag(w);
 	}
+	if(w->rtl)
+		textredraw(&w->body, w->body.fr.r, w->body.fr.font, w->body.fr.b, -1);
 }
 
 /*
@@ -488,6 +494,10 @@ winsettag1(Window *w)
 	static Rune Lput[] = { ' ', 'P', 'u', 't', 0 };
 	static Rune Llook[] = { ' ', 'L', 'o', 'o', 'k', ' ', 0 };
 	static Rune Lpipe[] = { ' ', '|', 0 };
+	static Rune Lnoscroll[] = { ' ', 'N', 'o',
+		's', 'c', 'r', 'o', 'l', 'l', 0 };
+	static Rune Lscroll[]   = { ' ', 'S', 'c', 'r', 'o', 'l', 'l', 0 };
+	static Rune Lkill[]     = { ' ', 'K', 'i', 'l', 'l', 0 };
 
 	/* there are races that get us here with stuff in the tag cache, so we take extra care to sync it */
 	if(w->tag.ncache!=0 || w->tag.file->mod)
@@ -527,6 +537,23 @@ winsettag1(Window *w)
 	}
 	if(w->isdir){
 		runemove(new+i, Lget, 4);
+		i += 4;
+	}
+	if(w->ptyfd >= 0){
+		if(w->ptyscroll){
+			runemove(new+i, Lnoscroll, 9);
+			i += 9;
+		}else{
+			runemove(new+i, Lscroll, 7);
+			i += 7;
+		}
+		runemove(new+i, Lkill, 5);
+		i += 5;
+	}
+	{
+		static Rune Lrtl[] = { ' ', 'R', 't', 'l', 0 };
+		static Rune Lltr[] = { ' ', 'L', 't', 'r', 0 };
+		runemove(new+i, w->rtl ? Lltr : Lrtl, 4);
 		i += 4;
 	}
 	runemove(new+i, Lpipe, 2);

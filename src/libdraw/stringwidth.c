@@ -1,11 +1,56 @@
 #include <u.h>
 #include <libc.h>
 #include <draw.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 static Rune empty[] = { 0 };
 int
 _stringnwidth(Font *f, char *s, Rune *r, int len)
 {
+#ifdef HAVE_HARFBUZZ
+	if(hb_font_supported(f)){
+		if(r != nil){
+			int nr;
+
+			for(nr = 0; nr < len && r[nr] != 0; nr++)
+				;
+			return nr > 0 ? hb_runeswidth(f, r, nr) : 0;
+		}
+		if(s != nil && *s != '\0' && len > 0){
+			Rune stack[256];
+			Rune *rbuf;
+			int cap, nr, w;
+			char *p;
+
+			cap = nelem(stack);
+			rbuf = stack;
+			nr = 0;
+			p = s;
+			while(*p != '\0' && nr < len){
+				if(nr >= cap){
+					int ncap = cap * 2;
+					Rune *nb = malloc(ncap * sizeof(Rune));
+					if(nb == nil)
+						break;
+					memmove(nb, rbuf, nr * sizeof(Rune));
+					if(rbuf != stack)
+						free(rbuf);
+					rbuf = nb;
+					cap = ncap;
+				}
+				p += chartorune(&rbuf[nr++], p);
+			}
+			w = nr > 0 ? hb_runeswidth(f, rbuf, nr) : 0;
+			if(rbuf != stack)
+				free(rbuf);
+			return w;
+		}
+		return 0;
+	}
+#endif
+
 	int wid, twid, n, max, l;
 	char *name;
 	enum { Max = 64 };

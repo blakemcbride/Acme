@@ -274,7 +274,7 @@ loadchar(Font *f, Rune r, Cacheinfo *c, int h, int noflush, char **subfontname)
 	if(pic >= subf->f->n)
 		goto TryPJW;
 	fi = &subf->f->info[pic];
-	if(fi->width == 0)
+	if(fi->width == 0 && (fi+1)->x == fi->x)
 		goto TryPJW;
 	wid = (fi+1)->x - fi->x;
 	if(f->width < wid || f->width == 0 || f->maxdepth < subf->f->bits->depth){

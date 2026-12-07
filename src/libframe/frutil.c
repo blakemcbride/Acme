@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 int
 _frcanfit(Frame *f, Point pt, Frbox *b)
@@ -16,6 +19,16 @@ _frcanfit(Frame *f, Point pt, Frbox *b)
 		return b->minwid <= left;
 	if(left >= b->wid)
 		return b->nrune;
+#ifdef HAVE_HARFBUZZ
+	if(hb_font_supported(f->font)){
+		nr = fontfitrunes(f->font, (char*)b->ptr, left);
+		if(nr >= b->nrune && b->nrune > 0)
+			nr = b->nrune - 1;
+		if(nr == 0 && pt.x == f->r.min.x && b->nrune > 0)
+			return 1;
+		return nr;
+	}
+#endif
 	for(nr=0,p=b->ptr; *p; p+=w,nr++){
 		r = *p;
 		if(r < Runeself)
@@ -94,9 +107,15 @@ _frclean(Frame *f, Point pt, int n0, int n1)	/* look for mergeable boxes */
 		b = &f->box[nb];
 		_frcklinewrap(f, &pt, b);
 		while(b[0].nrune>=0 && nb<n1-1 && b[1].nrune>=0 && pt.x+b[0].wid+b[1].wid<c){
+			int oldnr = b[0].nrune;
 			_frmergebox(f, nb);
 			n1--;
 			b = &f->box[nb];
+			if(pt.x + b[0].wid > c){
+				_frsplitbox(f, nb, oldnr);
+				n1++;
+				break;
+			}
 		}
 		_fradvance(f, &pt, &f->box[nb]);
 	}

@@ -3,6 +3,9 @@
 #include <draw.h>
 #include <mouse.h>
 #include <frame.h>
+#ifdef HAVE_HARFBUZZ
+#include <hbshape.h>
+#endif
 
 #define	DELTA	25
 #define	TMPSIZE	256
@@ -12,15 +15,16 @@ static
 Point
 bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 {
-	int w, c, nb, delta, nl, nr, rw;
+	int c, nb, delta, nl, nr, rw;
 	Frbox *b;
-	char *s, tmp[TMPSIZE+3];	/* +3 for rune overflow */
+	char *s, tmp[TMPSIZE+UTFmax];	/* +UTFmax for rune overflow */
 	uchar *p;
 
 	frame.r = f->r;
 	frame.b = f->b;
 	frame.font = f->font;
 	frame.maxtab = f->maxtab;
+	frame.rtl = f->rtl;
 	frame.nbox = 0;
 	frame.nchars = 0;
 	memmove(frame.cols, f->cols, sizeof frame.cols);
@@ -46,7 +50,6 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 		}else{
 			s = tmp;
 			nr = 0;
-			w = 0;
 			while(sp < ep){
 				c = *sp;
 				if(c=='\t' || c=='\n')
@@ -54,7 +57,6 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 				rw = runetochar(s, sp);
 				if(s+rw >= tmp+TMPSIZE)
 					break;
-				w += runestringnwidth(frame.font, sp, 1);
 				sp++;
 				s += rw;
 				nr++;
@@ -64,7 +66,7 @@ bxscan(Frame *f, Rune *sp, Rune *ep, Point *ppt)
 			b = &frame.box[nb];
 			b->ptr = p;
 			memmove(p, tmp, s-tmp);
-			b->wid = w;
+			b->wid = stringwidth(frame.font, (char*)p);
 			b->nrune = nr;
 			frame.nchars += nr;
 		}
@@ -94,13 +96,58 @@ chopframe(Frame *f, Point pt, ulong p, int bn)
 		_frdelbox(f, (int)(b-f->box), f->nbox-1);
 }
 
+static
+void
+trimframe(Frame *f)
+{
+	Point pt;
+	Frbox *b;
+	int nb, n;
+	ulong p;
+
+	pt = f->r.min;
+	p = 0;
+	for(nb = 0; nb < f->nbox; nb++){
+		b = &f->box[nb];
+		_frcklinewrap0(f, &pt, b);
+		if(pt.y >= f->r.max.y){
+			_frdelbox(f, nb, f->nbox - 1);
+			f->nchars = p;
+			f->nlines = f->maxlines;
+			return;
+		}
+		if(b->nrune > 0 && pt.x + b->wid > f->r.max.x){
+			n = _frcanfit(f, pt, b);
+			if(n == 0)
+				drawerror(f->display, "_frcanfit==0");
+			if(n != b->nrune){
+				_frsplitbox(f, nb, n);
+				b = &f->box[nb];
+			}
+		}
+		p += NRUNE(b);
+		if(b->nrune < 0){
+			if(b->bc == '\n'){
+				pt.x = f->r.min.x;
+				pt.y += f->font->height;
+			}else
+				pt.x += _frnewwid(f, pt, b);
+		}else
+			pt.x += b->wid;
+	}
+	f->nchars = p;
+	f->nlines = (pt.y - f->r.min.y) / f->font->height + (pt.x > f->r.min.x);
+	if(f->nlines > f->maxlines)
+		f->nlines = f->maxlines;
+}
+
 void
 frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 {
-	Point pt0, pt1, opt0, ppt0, ppt1, pt;
+	Point pt0, pt1, opt0, ppt0, ppt1, pt, after0;
 	Frbox *b;
-	int n, n0, nn0, y;
-	ulong cn0;
+	int n, n0, nn0, y, nclean, expected_nlines, has_after;
+	ulong cn0, p_after;
 	Image *col, *tcol;
 	Rectangle r;
 	static struct{
@@ -183,7 +230,7 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 		f->nlines += (q1-q0)/f->font->height;
 		if(f->nlines > f->maxlines)
 			chopframe(f, ppt1, p0, nn0);
-		if(pt1.y < y){
+		if(!f->rtl && pt1.y < y){
 			r = f->r;
 			r.min.y = q1;
 			r.max.y = y;
@@ -195,79 +242,82 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 			draw(f->b, r, f->b, nil, pt0);
 		}
 	}
-	/*
-	 * Move the old stuff down to make room.  The loop will move the stuff
-	 * between the insertion and the point where the x's lined up.
-	 * The draw()s above moved everything down after the point they lined up.
-	 */
-	for((y=pt1.y==f->r.max.y?pt1.y:0),b = &f->box[n0-1]; --npts>=0; --b){
-		pt = pts[npts].pt1;
-		if(b->nrune > 0){
-			r.min = pt;
-			r.max = r.min;
-			r.max.x += b->wid;
-			r.max.y += f->font->height;
-			draw(f->b, r, f->b, nil, pts[npts].pt0);
-			/* clear bit hanging off right */
-			if(npts==0 && pt.y>pt0.y){
-				/*
-				 * first new char is bigger than first char we're
-				 * displacing, causing line wrap. ugly special case.
-				 */
-				r.min = opt0;
-				r.max = opt0;
-				r.max.x = f->r.max.x;
+	expected_nlines = f->nlines;
+	if(!f->rtl){
+		/*
+		 * Move the old stuff down to make room.  The loop will move the stuff
+		 * between the insertion and the point where the x's lined up.
+		 * The draw()s above moved everything down after the point they lined up.
+		 */
+		for((y=pt1.y==f->r.max.y?pt1.y:0),b = &f->box[n0-1]; --npts>=0; --b){
+			pt = pts[npts].pt1;
+			if(b->nrune > 0){
+				r.min = pt;
+				r.max = r.min;
+				r.max.x += b->wid;
 				r.max.y += f->font->height;
-				if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
-					col = f->cols[HIGH];
-				else
-					col = f->cols[BACK];
-				draw(f->b, r, col, nil, r.min);
-			}else if(pt.y < y){
+				draw(f->b, r, f->b, nil, pts[npts].pt0);
+				/* clear bit hanging off right */
+				if(npts==0 && pt.y>pt0.y){
+					/*
+					 * first new char is bigger than first char we're
+					 * displacing, causing line wrap. ugly special case.
+					 */
+					r.min = opt0;
+					r.max = opt0;
+					r.max.x = f->r.max.x;
+					r.max.y += f->font->height;
+					if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
+						col = f->cols[HIGH];
+					else
+						col = f->cols[BACK];
+					draw(f->b, r, col, nil, r.min);
+				}else if(pt.y < y){
+					r.min = pt;
+					r.max = pt;
+					r.min.x += b->wid;
+					r.max.x = f->r.max.x;
+					r.max.y += f->font->height;
+					if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
+						col = f->cols[HIGH];
+					else
+						col = f->cols[BACK];
+					draw(f->b, r, col, nil, r.min);
+				}
+				y = pt.y;
+				cn0 -= b->nrune;
+			}else{
 				r.min = pt;
 				r.max = pt;
-				r.min.x += b->wid;
-				r.max.x = f->r.max.x;
+				r.max.x += b->wid;
 				r.max.y += f->font->height;
-				if(f->p0<=cn0 && cn0<f->p1)	/* b+1 is inside selection */
+				if(r.max.x >= f->r.max.x)
+					r.max.x = f->r.max.x;
+				cn0--;
+				if(f->p0<=cn0 && cn0<f->p1){ /* b is inside selection */
 					col = f->cols[HIGH];
-				else
+					tcol = f->cols[HTEXT];
+				}else{
 					col = f->cols[BACK];
+					tcol = f->cols[TEXT];
+				}
 				draw(f->b, r, col, nil, r.min);
+				y = 0;
+				if(pt.x == f->r.min.x)
+					y = pt.y;
 			}
-			y = pt.y;
-			cn0 -= b->nrune;
-		}else{
-			r.min = pt;
-			r.max = pt;
-			r.max.x += b->wid;
-			r.max.y += f->font->height;
-			if(r.max.x >= f->r.max.x)
-				r.max.x = f->r.max.x;
-			cn0--;
-			if(f->p0<=cn0 && cn0<f->p1){ /* b is inside selection */
-				col = f->cols[HIGH];
-				tcol = f->cols[HTEXT];
-			}else{
-				col = f->cols[BACK];
-				tcol = f->cols[TEXT];
-			}
-			draw(f->b, r, col, nil, r.min);
-			y = 0;
-			if(pt.x == f->r.min.x)
-				y = pt.y;
 		}
+		/* insertion can extend the selection, so the condition here is different */
+		if(f->p0<p0 && p0<=f->p1){
+			col = f->cols[HIGH];
+			tcol = f->cols[HTEXT];
+		}else{
+			col = f->cols[BACK];
+			tcol = f->cols[TEXT];
+		}
+		frselectpaint(f, ppt0, ppt1, col);
+		_frdrawtext(&frame, ppt0, tcol, col);
 	}
-	/* insertion can extend the selection, so the condition here is different */
-	if(f->p0<p0 && p0<=f->p1){
-		col = f->cols[HIGH];
-		tcol = f->cols[HTEXT];
-	}else{
-		col = f->cols[BACK];
-		tcol = f->cols[TEXT];
-	}
-	frselectpaint(f, ppt0, ppt1, col);
-	_frdrawtext(&frame, ppt0, tcol, col);
 	_fraddbox(f, nn0, frame.nbox);
 	for(n=0; n<frame.nbox; n++)
 		f->box[nn0+n] = frame.box[n];
@@ -276,16 +326,72 @@ frinsert(Frame *f, Rune *sp, Rune *ep, ulong p0)
 		ppt0.x -= f->box[nn0].wid;
 	}
 	n0 += frame.nbox;
-	_frclean(f, ppt0, nn0, n0<f->nbox-1? n0+1 : n0);
-	f->nchars += frame.nchars;
+	nclean = n0 < f->nbox-1 ? n0+1 : n0;
+	has_after = (nclean < f->nbox);
+	p_after = 0;
+	after0 = ZP;
+	if(has_after){
+		for(n = 0; n < nclean; n++)
+			p_after += NRUNE(&f->box[n]);
+		after0 = _frptofcharptb(f, p_after, f->r.min, 0);
+	}
+	_frclean(f, ppt0, nn0, nclean);
 	if(f->p0 >= p0)
 		f->p0 += frame.nchars;
-	if(f->p0 > f->nchars)
-		f->p0 = f->nchars;
 	if(f->p1 >= p0)
 		f->p1 += frame.nchars;
+	trimframe(f);
+	if(f->p0 > f->nchars)
+		f->p0 = f->nchars;
 	if(f->p1 > f->nchars)
 		f->p1 = f->nchars;
+	if(f->rtl
+#ifdef HAVE_HARFBUZZ
+	   || hb_font_supported(f->font)
+#endif
+	){
+		int ry0 = opt0.y < ppt0.y ? opt0.y : ppt0.y;
+		int ry1 = pt1.y > ppt1.y ? pt1.y : ppt1.y;
+		int fullredraw = (f->nlines != expected_nlines) || (f->rtl && pt1.y != pt0.y);
+
+		if(!fullredraw && has_after){
+			if(p_after >= f->nchars){
+				fullredraw = 1;
+			}else{
+				Point after1 = _frptofcharptb(f, p_after, f->r.min, 0);
+				if(after1.y != after0.y)
+					fullredraw = 1;
+				else if(after1.x != after0.x && after1.y > ry1)
+					ry1 = after1.y;
+			}
+		}
+		if(fullredraw){
+			ry1 = f->r.max.y - f->font->height;
+		}else{
+			Point tpt = f->r.min;
+			int nb;
+
+			for(nb = 0; nb < f->nbox; nb++){
+				Frbox *tb = &f->box[nb];
+				_frcklinewrap(f, &tpt, tb);
+				if(tpt.y >= ry0){
+					if(tpt.y > ry1)
+						ry1 = tpt.y;
+					if(tpt.y >= ry1 && tb->nrune < 0 && tb->bc == '\n')
+						break;
+				}
+				_fradvance(f, &tpt, tb);
+			}
+		}
+		if(ry0 < f->r.min.y)
+			ry0 = f->r.min.y;
+		if(ry1 > f->r.max.y - f->font->height)
+			ry1 = f->r.max.y - f->font->height;
+		if(ry0 <= ry1){
+			_frredrawlines(f, ry0, ry1);
+			f->ticked = 0;
+		}
+	}
 	if(f->p0 == f->p1)
 		frtick(f, frptofchar(f, f->p0), 1);
 }
